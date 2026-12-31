@@ -1,8 +1,8 @@
 """Per-message streaming objects for content-block protocol events.
 
 `ChatModelStream` is the synchronous variant returned by
-`BaseChatModel.stream_v2()`.  `AsyncChatModelStream` is the
-asynchronous variant returned by `BaseChatModel.astream_v2()`.
+`BaseChatModel.stream_events(version="v3")`.  `AsyncChatModelStream` is the
+asynchronous variant returned by `BaseChatModel.astream_events(version="v3")`.
 
 Both expose typed projection properties (`.text`, `.reasoning`,
 `.tool_calls`, `.usage`, `.output`) that accumulate protocol
@@ -20,15 +20,19 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any, cast
 
+from typing_extensions import override
+
 from langchain_core.language_models._compat_bridge import finalize_tool_call_chunk
 from langchain_core.messages import AIMessage
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Generator, Iterator
+    from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping
+    from typing import Self
 
     from langchain_protocol.protocol import (
         ContentBlockDeltaData,
         ContentBlockFinishData,
+        ContentBlockStartData,
         FinalizedContentBlock,
         InvalidToolCall,
         MessageFinishData,
@@ -42,7 +46,8 @@ if TYPE_CHECKING:
         ToolCallChunk,
         UsageInfo,
     )
-    from typing_extensions import Self
+
+_FINISH_REASON_KEYS = ("finish_reason", "normalized_finish_reason", "finish_state")
 
 
 # ---------------------------------------------------------------------------
@@ -63,6 +68,54 @@ def _merge_chunk_into_store(
         existing["name"] = block["name"]
     existing["args"] = existing.get("args", "") + (block.get("args") or "")
     store[idx] = existing
+
+
+def _merge_block_delta_into_store(
+    store: dict[int, dict[str, Any]],
+    idx: int,
+    fields: dict[str, Any],
+) -> None:
+    """Shallow-merge a block-delta snapshot into an indexed chunk store."""
+    existing = store.get(idx, {})
+    for key, value in fields.items():
+        if value is not None:
+            existing[key] = value
+    store[idx] = existing
+
+
+def _event_content_block(data: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return start/finish content, tolerating the pre-delta field name."""
+    block = data.get("content") or data.get("content_block")
+    return block if isinstance(block, dict) else None
+
+
+def _legacy_block_to_delta(block: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert the old content-block delta shape to an explicit delta."""
+    btype = block.get("type")
+    if btype == "text":
+        return {"type": "text-delta", "text": block.get("text", "")}
+    if btype == "reasoning":
+        return {
+            "type": "reasoning-delta",
+            "reasoning": block.get("reasoning", ""),
+        }
+    if "data" in block:
+        delta = {"type": "data-delta", "data": block.get("data", "")}
+        if block.get("encoding") == "base64":
+            delta["encoding"] = "base64"
+        return delta
+    return {"type": "legacy-block-delta", "fields": block}
+
+
+def _event_delta(data: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return an explicit delta, converting legacy content-block deltas."""
+    delta = data.get("delta")
+    if isinstance(delta, dict):
+        return delta
+    block = data.get("content_block")
+    if isinstance(block, dict):
+        return _legacy_block_to_delta(block)
+    return None
 
 
 def _sweep_chunk_store(
@@ -92,7 +145,7 @@ def _sweep_chunk_store(
         extras = {
             k: v
             for k, v in chunk.items()
-            if k not in ("type", "id", "name", "args") and v is not None
+            if k not in {"type", "id", "name", "args"} and v is not None
         }
         final_block = finalize_tool_call_chunk(
             raw_args=chunk.get("args"),
@@ -235,21 +288,58 @@ class SyncProjection(_ProjectionBase):
 class SyncTextProjection(SyncProjection):
     """String-specialized sync projection.
 
-    Adds `__str__`, `__bool__`, `__repr__` for ergonomic use with
-    `.text` and `.reasoning` projections.
+    Adds typed string producers and consumers, plus `__str__`, `__bool__`,
+    `__repr__` for ergonomic use with `.text` and `.reasoning` projections.
     """
 
     __slots__ = ()
 
+    @override
+    def push(self, delta: str) -> None:
+        """Append a text delta."""
+        if not isinstance(cast("Any", delta), str):
+            msg = "SyncTextProjection requires a string delta"
+            raise TypeError(msg)
+        super().push(delta)
+
+    @override
+    def complete(self, final_value: str) -> None:
+        """Set the final accumulated text and mark the projection as done."""
+        if not isinstance(cast("Any", final_value), str):
+            msg = "SyncTextProjection requires a string final value"
+            raise TypeError(msg)
+        super().complete(final_value)
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        """Yield text deltas, raising if a producer supplied a non-string value."""
+        for delta in super().__iter__():
+            if not isinstance(delta, str):
+                msg = "SyncTextProjection received a non-string delta"
+                raise TypeError(msg)
+            yield delta
+
+    @override
+    def get(self) -> str:
+        """Drain and return the full accumulated string, or empty if unfinished."""
+        value = super().get()
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            msg = "SyncTextProjection received a non-string final value"
+            raise TypeError(msg)
+        return value
+
+    @override
     def __str__(self) -> str:
         """Drain and return the full accumulated string."""
-        val = self.get()
-        return val if val is not None else ""
+        return self.get()
 
     def __bool__(self) -> bool:
         """Return whether any deltas have been pushed."""
         return len(self._deltas) > 0
 
+    @override
     def __repr__(self) -> str:
         """Return repr of the accumulated text so far."""
         if self._final_set:
@@ -303,16 +393,19 @@ class AsyncProjection(_ProjectionBase):
         """
         self._arequest_more = cb
 
+    @override
     def push(self, delta: Any) -> None:
         """Append a delta and notify waiters."""
         super().push(delta)
         self._event.set()
 
+    @override
     def complete(self, final_value: Any) -> None:
         """Set the final value, mark done, and notify waiters."""
         super().complete(final_value)
         self._event.set()
 
+    @override
     def fail(self, error: BaseException) -> None:
         """Mark errored and notify waiters."""
         super().fail(error)
@@ -417,6 +510,63 @@ class _AsyncProjectionIterator:
                 await proj._event.wait()  # noqa: SLF001
 
 
+class _AsyncTextProjectionIterator(_AsyncProjectionIterator):
+    """Async iterator over an `AsyncTextProjection`'s text deltas."""
+
+    __slots__ = ()
+
+    @override
+    async def __anext__(self) -> str:
+        """Return the next text delta."""
+        item = await super().__anext__()
+        if not isinstance(item, str):
+            msg = "AsyncTextProjection received a non-string delta"
+            raise TypeError(msg)
+        return item
+
+
+class AsyncTextProjection(AsyncProjection):
+    """String-specialized async projection for `.text` and `.reasoning`."""
+
+    __slots__ = ()
+
+    @override
+    def push(self, delta: str) -> None:
+        """Append a text delta and notify waiters."""
+        if not isinstance(cast("Any", delta), str):
+            msg = "AsyncTextProjection requires a string delta"
+            raise TypeError(msg)
+        super().push(delta)
+
+    @override
+    def complete(self, final_value: str) -> None:
+        """Set the final accumulated text and notify waiters."""
+        if not isinstance(cast("Any", final_value), str):
+            msg = "AsyncTextProjection requires a string final value"
+            raise TypeError(msg)
+        super().complete(final_value)
+
+    @override
+    def __aiter__(self) -> _AsyncTextProjectionIterator:
+        """Return an async iterator over text deltas."""
+        return _AsyncTextProjectionIterator(self)
+
+    @override
+    def __await__(self) -> Generator[Any, None, str]:
+        """Await the full accumulated text."""
+        return self._await_text_impl().__await__()
+
+    async def _await_text_impl(self) -> str:
+        """Return accumulated text or raise if the final value is not a string."""
+        value = await self._await_impl()
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            msg = "AsyncTextProjection received a non-string final value"
+            raise TypeError(msg)
+        return value
+
+
 # ---------------------------------------------------------------------------
 # Sync stream
 # ---------------------------------------------------------------------------
@@ -460,6 +610,8 @@ class _ChatModelStreamBase:
         self._text_per_block: dict[int, str] = {}
         self._reasoning_per_block: dict[int, str] = {}
         self._tool_call_chunks: dict[int, dict[str, Any]] = {}
+        # Calls whose args stopped extending previous deltas; they yield no more deltas.
+        self._quiet_tool_calls: set[int] = set()
         self._tool_calls_acc: list[ToolCall] = []
         self._invalid_tool_calls_acc: list[InvalidToolCall] = []
         self._server_tool_call_chunks: dict[int, dict[str, Any]] = {}
@@ -471,6 +623,9 @@ class _ChatModelStreamBase:
         self._usage_value: UsageInfo | None = None
         self._start_metadata: MessageMetadata | None = None
         self._finish_metadata: dict[str, Any] | None = None
+        self._generation_info: dict[str, Any] = {}
+        self._additional_kwargs: dict[str, Any] | None = None
+        self._finish_reason_fields: dict[str, Any] = {}
         self._done: bool = False
         self._error: BaseException | None = None
         self._output_message: AIMessage | None = None
@@ -498,9 +653,9 @@ class _ChatModelStreamBase:
     def set_message_id(self, message_id: str) -> None:
         """Assign the stable message identifier once the run starts.
 
-        Called by the stream driver (`stream_v2` / `astream_v2`) after
-        `on_chat_model_start` produces a run id. Not intended for
-        end-user code.
+        Called by the stream driver (`stream_events(version="v3")` /
+        `astream_events(version="v3")`) after `on_chat_model_start` produces a run
+        id. Not intended for end-user code.
         """
         self._message_id = message_id
 
@@ -520,24 +675,28 @@ class _ChatModelStreamBase:
 
         Unlike `ChatModelStream.output` (which blocks until the stream
         finishes), this never pumps, blocks, or raises. Intended for the
-        stream driver (`stream_v2` / `astream_v2`) to check whether the
-        stream produced a message before firing `on_llm_end` callbacks.
+        stream driver (`stream_events(version="v3")` and its async
+        equivalent) to check whether the stream produced a message before
+        firing `on_llm_end` callbacks.
         """
         return self._output_message
 
     # -- Event ingestion (public) ------------------------------------------
 
-    def dispatch(self, event: MessagesData) -> None:
+    def dispatch(self, event: Mapping[str, Any]) -> None:
         """Route a protocol event to the appropriate internal handler.
 
         Public entry point for feeding events into the stream. Called by
-        the stream driver (`stream_v2` / `astream_v2`'s pump) and by
-        any observer or test that needs to inject protocol events.
+        the stream driver (the `stream_events(version="v3")` pump and its
+        async equivalent) and by any observer or test that needs to
+        inject protocol events.
         """
         self._record_event(event)
         event_type = event.get("event")
         if event_type == "message-start":
             self._push_message_start(cast("MessageStartData", event))
+        elif event_type == "content-block-start":
+            self._push_content_block_start(cast("ContentBlockStartData", event))
         elif event_type == "content-block-delta":
             self._push_content_block_delta(cast("ContentBlockDeltaData", event))
         elif event_type == "content-block-finish":
@@ -546,29 +705,77 @@ class _ChatModelStreamBase:
             self._finish(cast("MessageFinishData", event))
         elif event_type == "error":
             self.fail(RuntimeError(event.get("message", "Unknown error")))
-        # content-block-start is informational — no accumulation needed
 
     # -- Internal push API (called by dispatch) ----------------------------
 
-    def _record_event(self, event: MessagesData) -> None:
+    def _record_event(self, event: Mapping[str, Any]) -> None:
         """Append a raw event to the replay buffer."""
-        self._events.append(event)
+        self._events.append(cast("MessagesData", event))
 
     def _push_message_start(self, data: MessageStartData) -> None:
         """Process a `message-start` event."""
         self._start_metadata = data.get("metadata")
+        message_id = data.get("id")
+        if message_id:
+            self._message_id = message_id
+
+    def _push_content_block_start(self, data: ContentBlockStartData) -> None:
+        """Process a `content-block-start` event.
+
+        Seeds the chunk stores for tool-call blocks. `tool-call-delta`
+        events don't repeat the call's `id` / `name`, or whether it is a
+        client or server call, so the start is the only place to learn
+        them. Other blocks need nothing from their start.
+        """
+        block = _event_content_block(data)
+        idx = data.get("index")
+        if block is None or idx is None:
+            return
+        btype = block.get("type")
+        if btype == "tool_call_chunk":
+            _merge_block_delta_into_store(self._tool_call_chunks, idx, dict(block))
+            args = block.get("args")
+            if isinstance(args, str) and args:
+                self._push_tool_call_chunk(idx, args)
+        elif btype == "server_tool_call_chunk":
+            _merge_block_delta_into_store(
+                self._server_tool_call_chunks, idx, dict(block)
+            )
+
+    def _push_tool_call_chunk(
+        self, idx: int, args: str, *, provider_index: int | str | None = None
+    ) -> None:
+        """Push a `ToolCallChunk` delta for the client tool call at `idx`.
+
+        Deltas don't always repeat `id` / `name`, so each item takes them
+        from the call's store, letting consumers tell parallel calls apart.
+        `provider_index` is the delta's own provider `index`, for deltas
+        that carry one without it being kept in the store.
+        """
+        if idx in self._quiet_tool_calls:
+            return
+        chunk = self._tool_call_chunks[idx]
+        item: ToolCallChunk = {
+            "type": "tool_call_chunk",
+            "id": chunk.get("id"),
+            "name": chunk.get("name"),
+            "args": args,
+        }
+        index = chunk.get("index", provider_index)
+        if index is not None:
+            item["index"] = index
+        self._tool_calls_proj.push(item)
 
     def _push_content_block_delta(self, data: ContentBlockDeltaData) -> None:
         """Process a `content-block-delta` event."""
-        block = data.get("content_block")
-        if block is None:
+        delta = _event_delta(data)
+        if delta is None:
             return
-        btype = block.get("type", "")
         event_idx = data.get("index")
+        dtype = delta.get("type", "")
 
-        if btype == "text":
-            text_block = cast("TextContentBlock", block)
-            delta_text = text_block.get("text", "")
+        if dtype == "text-delta":
+            delta_text = delta.get("text", "")
             if delta_text:
                 self._text_acc += delta_text
                 if event_idx is not None:
@@ -576,9 +783,8 @@ class _ChatModelStreamBase:
                         self._text_per_block.get(event_idx, "") + delta_text
                     )
                 self._text_proj.push(delta_text)
-        elif btype == "reasoning":
-            reasoning_block = cast("ReasoningContentBlock", block)
-            delta_r = reasoning_block.get("reasoning", "")
+        elif dtype == "reasoning-delta":
+            delta_r = delta.get("reasoning", "")
             if delta_r:
                 self._reasoning_acc += delta_r
                 if event_idx is not None:
@@ -586,35 +792,107 @@ class _ChatModelStreamBase:
                         self._reasoning_per_block.get(event_idx, "") + delta_r
                     )
                 self._reasoning_proj.push(delta_r)
-        elif btype == "tool_call_chunk":
+        elif dtype == "block-delta":
+            fields = delta.get("fields")
+            if not isinstance(fields, dict):
+                return
+            btype = fields.get("type", "")
+            if btype == "tool_call_chunk":
+                tcc = cast("ToolCallChunk", fields)
+                idx = data.get("index")
+                if idx is None:
+                    idx = tcc.get("index", len(self._tool_call_chunks))  # type: ignore[unreachable]
+                held = self._tool_call_chunks.get(idx, {}).get("args") or ""
+                _merge_block_delta_into_store(self._tool_call_chunks, idx, dict(tcc))
+                # `block-delta` replaces `args` with a snapshot (older
+                # cores); `.tool_calls` yields only the part it adds.
+                args = tcc.get("args")
+                if isinstance(args, str):
+                    if not args.startswith(held):
+                        self._quiet_tool_calls.add(idx)
+                    elif len(args) > len(held):
+                        self._push_tool_call_chunk(idx, args[len(held) :])
+            elif btype == "server_tool_call_chunk":
+                stcc = cast("ServerToolCallChunk", fields)
+                idx = data.get("index")
+                if idx is None:
+                    idx = len(self._server_tool_call_chunks)  # type: ignore[unreachable]
+                _merge_block_delta_into_store(
+                    self._server_tool_call_chunks,
+                    idx,
+                    dict(stcc),
+                )
+        elif dtype == "tool-call-delta":
+            # Appends to the call's args. The call's start says
+            # whether it is a client or server call; a delta whose start
+            # this stream never saw (say, trimmed from a replay window)
+            # is left to `content-block-finish`, which carries the call.
+            delta_args = delta.get("args")
+            if event_idx is None or not isinstance(delta_args, str) or not delta_args:
+                return
+            if event_idx in self._tool_call_chunks:
+                _merge_chunk_into_store(
+                    self._tool_call_chunks, event_idx, {"args": delta_args}
+                )
+                self._push_tool_call_chunk(event_idx, delta_args)
+            elif event_idx in self._server_tool_call_chunks:
+                _merge_chunk_into_store(
+                    self._server_tool_call_chunks, event_idx, {"args": delta_args}
+                )
+        elif dtype == "legacy-block-delta":
+            fields = delta.get("fields")
+            if not isinstance(fields, dict):
+                return
+            btype = fields.get("type", "")
+            if btype == "tool_call_chunk":
+                tcc = cast("ToolCallChunk", fields)
+                idx = data.get("index")
+                if idx is None:
+                    idx = tcc.get("index", len(self._tool_call_chunks))  # type: ignore[unreachable]
+                _merge_chunk_into_store(self._tool_call_chunks, idx, dict(tcc))
+                legacy_args = tcc.get("args")
+                if legacy_args:
+                    self._push_tool_call_chunk(
+                        idx, legacy_args, provider_index=tcc.get("index")
+                    )
+            elif btype == "server_tool_call_chunk":
+                stcc = cast("ServerToolCallChunk", fields)
+                idx = data.get("index")
+                if idx is None:
+                    idx = len(self._server_tool_call_chunks)  # type: ignore[unreachable]
+                _merge_chunk_into_store(
+                    self._server_tool_call_chunks,
+                    idx,
+                    dict(stcc),
+                )
+        elif dtype == "data-delta":
+            # Binary/modal payload deltas are reflected in the final
+            # content-block finish event; there is no dedicated projection.
+            return
+        else:
+            # Unknown delta variants land here and are ignored, as the
+            # protocol requires; `content-block-finish` still carries the
+            # complete block. The one exception is an event that also
+            # carries a legacy `content_block`: a transitional path for
+            # old deltas that should not be reachable after `_event_delta`
+            # conversion, kept for custom test fixtures or third-party
+            # emitters.
+            block = data.get("content_block")
+            if not isinstance(block, dict):
+                return
+            btype = block.get("type", "")
+            if btype != "tool_call_chunk":
+                return
             tcc = cast("ToolCallChunk", block)
-            # The protocol puts the block index on the event
-            # (`ContentBlockDeltaData`), not inside `content_block`.
-            # Fall back to `content_block.index` for providers that echo
-            # it there.
             idx = data.get("index")
             if idx is None:
-                idx = tcc.get("index", len(self._tool_call_chunks))
+                idx = tcc.get("index", len(self._tool_call_chunks))  # type: ignore[unreachable]
             _merge_chunk_into_store(self._tool_call_chunks, idx, dict(tcc))
-            chunk_block: ToolCallChunk = {
-                "type": "tool_call_chunk",
-                "id": tcc.get("id"),
-                "name": tcc.get("name"),
-                "args": tcc.get("args"),
-            }
-            if "index" in tcc:
-                chunk_block["index"] = tcc["index"]
-            self._tool_calls_proj.push(chunk_block)
-        elif btype == "server_tool_call_chunk":
-            stcc = cast("ServerToolCallChunk", block)
-            idx = data.get("index")
-            if idx is None:
-                idx = len(self._server_tool_call_chunks)
-            _merge_chunk_into_store(
-                self._server_tool_call_chunks,
-                idx,
-                dict(stcc),
-            )
+            fallback_args = tcc.get("args")
+            if fallback_args:
+                self._push_tool_call_chunk(
+                    idx, fallback_args, provider_index=tcc.get("index")
+                )
 
     def _resolve_block_text(self, idx: int | None, full_text: str) -> str:
         """Return authoritative text for a single text block at `idx`.
@@ -681,7 +959,7 @@ class _ChatModelStreamBase:
 
     def _push_content_block_finish(self, data: ContentBlockFinishData) -> None:
         """Process a `content-block-finish` event."""
-        block = data.get("content_block")
+        block = _event_content_block(data)
         if block is None:
             return
         btype = block.get("type", "")
@@ -753,7 +1031,7 @@ class _ChatModelStreamBase:
             if idx is not None and idx in self._server_tool_call_chunks:
                 del self._server_tool_call_chunks[idx]
             finalized = itc
-        elif btype in (
+        elif btype in {
             "server_tool_call",
             "server_tool_result",
             "image",
@@ -761,10 +1039,10 @@ class _ChatModelStreamBase:
             "video",
             "file",
             "non_standard",
-        ):
+        }:
             if btype == "server_tool_call" and idx is not None:
                 self._server_tool_call_chunks.pop(idx, None)
-            finalized = block
+            finalized = cast("FinalizedContentBlock", block)
 
         if finalized is not None and idx is not None:
             # Backfill the wire index onto the finalized block when the
@@ -777,7 +1055,7 @@ class _ChatModelStreamBase:
             # `tool_call` / `invalid_tool_call` blocks are excluded: v1
             # finalization drops `index` on them so further deltas
             # cannot clobber already-parsed args, and v2 mirrors that.
-            if btype not in ("tool_call", "invalid_tool_call"):
+            if btype not in {"tool_call", "invalid_tool_call"}:
                 finalized.setdefault("index", idx)
             self._blocks[idx] = finalized
 
@@ -785,7 +1063,21 @@ class _ChatModelStreamBase:
         """Process a `message-finish` event."""
         self._done = True
         self._usage_value = data.get("usage")
-        self._finish_metadata = data.get("metadata")
+        self._finish_metadata = cast("dict[str, Any] | None", data.get("metadata"))
+        # Off-spec extension carrying provider-side `additional_kwargs`
+        # that don't map onto a typed protocol field (e.g. Gemini's
+        # `__gemini_function_call_thought_signatures__`). The compat
+        # bridge emits this on `message-finish` so the assembled message
+        # carries the same data `ainvoke` would have preserved.
+        self._additional_kwargs = cast(
+            "dict[str, Any] | None",
+            cast("dict[str, Any]", data).get("additional_kwargs"),
+        )
+        self._finish_reason_fields = {
+            key: value
+            for key in _FINISH_REASON_KEYS
+            if (value := data.get(key)) is not None
+        }
 
         # Finalize any unswept chunks — both client- and server-side.
         _sweep_chunk_store(
@@ -829,8 +1121,8 @@ class _ChatModelStreamBase:
     def fail(self, error: BaseException) -> None:
         """Mark the stream as errored and propagate to all projections.
 
-        Public API — called by the stream driver (`stream_v2` /
-        `astream_v2`) when the underlying producer raises, by
+        Public API — called by the stream driver (`stream_events(version="v3")` /
+        `astream_events(version="v3")`) when the underlying producer raises, by
         `dispatch` when an `error` protocol event arrives, and by
         cancellation paths.
         """
@@ -871,8 +1163,11 @@ class _ChatModelStreamBase:
                 response_metadata["model_name"] = self._start_metadata["model"]
         if self._finish_metadata:
             response_metadata.update(self._finish_metadata)
-        # Pin `output_version` last: `stream_v2` always assembles content as v1
-        # protocol blocks, regardless of the provider's configured output format.
+        # The event's fields carry the tool-call and refusal corrections.
+        response_metadata.update(self._finish_reason_fields)
+        # Pin `output_version` last: `stream_events(version="v3")` always
+        # assembles content as v1 protocol blocks, regardless of the
+        # provider's configured output format.
         # A provider-supplied `output_version` in finish metadata (e.g.
         # `"responses/v1"` from `ChatOpenAI(use_responses_api=True, ...)`) would
         # otherwise cause `AIMessage.content_blocks` to re-run the wrong
@@ -900,14 +1195,17 @@ class _ChatModelStreamBase:
             for itc in self._invalid_tool_calls_acc
         ]
 
-        return AIMessage(
-            content=content,
-            id=self._message_id,
-            tool_calls=tool_calls,
-            invalid_tool_calls=invalid_tool_calls,
-            usage_metadata=self._usage_value,
-            response_metadata=response_metadata,
-        )
+        message_kwargs: dict[str, Any] = {
+            "content": content,
+            "id": self._message_id,
+            "tool_calls": tool_calls,
+            "invalid_tool_calls": invalid_tool_calls,
+            "usage_metadata": self._usage_value,
+            "response_metadata": response_metadata,
+        }
+        if self._additional_kwargs:
+            message_kwargs["additional_kwargs"] = dict(self._additional_kwargs)
+        return AIMessage(**message_kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -918,7 +1216,7 @@ class _ChatModelStreamBase:
 class ChatModelStream(_ChatModelStreamBase):
     """Synchronous per-message streaming object for a single LLM response.
 
-    Returned by `BaseChatModel.stream_v2()`.  Content-block protocol
+    Returned by `BaseChatModel.stream_events(version="v3")`.  Content-block protocol
     events are fed into this object and accumulated into typed projections.
 
     Projections (always return the same cached object):
@@ -937,7 +1235,7 @@ class ChatModelStream(_ChatModelStreamBase):
         `.output.content` is always a list of v1 protocol blocks
         (text, reasoning, tool_call, image, …), regardless of the
         underlying model's `output_version` setting. That attribute
-        only controls the legacy `stream()` / `astream()` / `invoke()`
+        only controls the `stream()` / `astream()` / `invoke()`
         paths; `ChatModelStream` is built on the content-block
         protocol and emits v1 shapes by construction.
 
@@ -973,7 +1271,7 @@ class ChatModelStream(_ChatModelStreamBase):
         """Bind a pump for standalone streaming.
 
         Delegates to `set_request_more`.  Used by
-        `BaseChatModel.stream_v2()`.
+        `BaseChatModel.stream_events(version="v3")`.
         """
         self.set_request_more(pump_one)
 
@@ -1074,7 +1372,7 @@ class ChatModelStream(_ChatModelStreamBase):
 class AsyncChatModelStream(_ChatModelStreamBase):
     """Asynchronous per-message streaming object for a single LLM response.
 
-    Returned by `BaseChatModel.astream_v2()`.  Content-block events
+    Returned by `BaseChatModel.astream_events(version="v3")`.  Content-block events
     are fed into this object by a background producer task.
 
     Projections:
@@ -1098,8 +1396,8 @@ class AsyncChatModelStream(_ChatModelStreamBase):
     async-iterable (`async for event in stream`).
     """
 
-    _text_proj: AsyncProjection
-    _reasoning_proj: AsyncProjection
+    _text_proj: AsyncTextProjection
+    _reasoning_proj: AsyncTextProjection
     _tool_calls_proj: AsyncProjection
 
     def __init__(  # noqa: D107
@@ -1110,8 +1408,8 @@ class AsyncChatModelStream(_ChatModelStreamBase):
         message_id: str | None = None,
     ) -> None:
         super().__init__(namespace=namespace, node=node, message_id=message_id)
-        self._text_proj = AsyncProjection()
-        self._reasoning_proj = AsyncProjection()
+        self._text_proj = AsyncTextProjection()
+        self._reasoning_proj = AsyncTextProjection()
         self._tool_calls_proj = AsyncProjection()
         self._output_proj = AsyncProjection()
         self._events_proj = AsyncProjection()
@@ -1120,7 +1418,7 @@ class AsyncChatModelStream(_ChatModelStreamBase):
         # Teardown callback invoked by `aclose()` only when the producer
         # task was cancelled before its body ran (so the normal
         # `_produce` CancelledError handler — which fires
-        # `on_llm_error` — never executed). Set by `astream_v2`.
+        # `on_llm_error` — never executed). Set by `astream_events(version="v3")`.
         self._on_aclose_fail: Callable[[BaseException], Awaitable[None]] | None = None
 
     # -- Pump/pull wiring (async) ------------------------------------------
@@ -1161,12 +1459,12 @@ class AsyncChatModelStream(_ChatModelStreamBase):
     # -- Public projections ------------------------------------------------
 
     @property
-    def text(self) -> AsyncProjection:
-        """Text content — async iterable of deltas, awaitable for full."""
+    def text(self) -> AsyncTextProjection:
+        """Text content — async iterable of `str` deltas, awaitable for full text."""
         return self._text_proj
 
     @property
-    def reasoning(self) -> AsyncProjection:
+    def reasoning(self) -> AsyncTextProjection:
         """Reasoning content — same interface as :attr:`text`."""
         return self._reasoning_proj
 
@@ -1261,7 +1559,7 @@ class AsyncChatModelStream(_ChatModelStreamBase):
                 task.remove_done_callback(_link)
 
         # If the task was cancelled before `_produce` ran (e.g.
-        # `astream_v2()` immediately followed by `aclose()`), the stream
+        # `astream_events(version="v3")` immediately followed by `aclose()`), the stream
         # never reached `_produce`'s CancelledError handler — its
         # projections are still pending and no end-of-lifecycle callback
         # has fired. Resolve both here so callers of `await stream.output`
@@ -1290,17 +1588,20 @@ class AsyncChatModelStream(_ChatModelStreamBase):
 
     # -- Internal API (extend base to drive async projections) -------------
 
-    def _record_event(self, event: MessagesData) -> None:
+    @override
+    def _record_event(self, event: Mapping[str, Any]) -> None:
         """Record event and push to async event replay projection."""
         super()._record_event(event)
-        self._events_proj.push(event)
+        self._events_proj.push(cast("MessagesData", event))
 
+    @override
     def _finish(self, data: MessageFinishData) -> None:
         """Finish base projections and async-only projections."""
         super()._finish(data)
         self._output_proj.complete(self._output_message)
         self._events_proj.complete(self._events)
 
+    @override
     def fail(self, error: BaseException) -> None:
         """Fail base projections and async-only projections."""
         super().fail(error)
@@ -1311,6 +1612,7 @@ class AsyncChatModelStream(_ChatModelStreamBase):
 __all__ = [
     "AsyncChatModelStream",
     "AsyncProjection",
+    "AsyncTextProjection",
     "ChatModelStream",
     "SyncProjection",
     "SyncTextProjection",

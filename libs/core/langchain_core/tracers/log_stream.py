@@ -12,12 +12,13 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Literal,
+    NotRequired,
     TypeVar,
     overload,
 )
 
-import jsonpatch  # type: ignore[import-untyped]
-from typing_extensions import NotRequired, TypedDict, override
+import jsonpatch
+from typing_extensions import TypedDict, override
 
 from langchain_core.callbacks.base import BaseCallbackManager
 from langchain_core.load import dumps
@@ -26,7 +27,7 @@ from langchain_core.outputs import ChatGenerationChunk, GenerationChunk
 from langchain_core.runnables import RunnableConfig, ensure_config
 from langchain_core.tracers._streaming import _StreamingCallbackHandler
 from langchain_core.tracers.base import BaseTracer
-from langchain_core.tracers.memory_stream import _MemoryStream
+from langchain_core.tracers.memory_stream import _get_or_create_loop, _MemoryStream
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator, Sequence
@@ -181,6 +182,7 @@ class RunLog(RunLogPatch):
         super().__init__(*ops)
         self.state = state
 
+    @override
     def __add__(self, other: RunLogPatch | Any) -> RunLog:
         """Combine two `RunLog` objects.
 
@@ -229,7 +231,7 @@ class RunLog(RunLogPatch):
 T = TypeVar("T")
 
 
-class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
+class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler[Any]):
     """Tracer that streams run logs to a stream."""
 
     def __init__(
@@ -272,7 +274,7 @@ class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
             ValueError: If an invalid schema format is provided (internal use only).
         """
         if _schema_format not in {"original", "streaming_events"}:
-            msg = (
+            msg = (  # type: ignore[unreachable]
                 f"Invalid schema format: {_schema_format}. "
                 f"Expected one of 'original', 'streaming_events'."
             )
@@ -287,11 +289,7 @@ class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
         self.exclude_types = exclude_types
         self.exclude_tags = exclude_tags
 
-        try:
-            loop = asyncio.get_event_loop()
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-        memory_stream = _MemoryStream[RunLogPatch](loop)
+        memory_stream = _MemoryStream[RunLogPatch](_get_or_create_loop(self))
         self.lock = threading.Lock()
         self.send_stream = memory_stream.get_send_stream()
         self.receive_stream = memory_stream.get_receive_stream()
@@ -323,6 +321,7 @@ class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
         self.send_stream.send_nowait(RunLogPatch(*ops))
         return True
 
+    @override
     async def tap_output_aiter(
         self, run_id: UUID, output: AsyncIterator[T]
     ) -> AsyncIterator[T]:
@@ -356,6 +355,7 @@ class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
 
             yield chunk
 
+    @override
     def tap_output_iter(self, run_id: UUID, output: Iterator[T]) -> Iterator[T]:
         """Tap an output iterator to stream its values to the log.
 
@@ -426,11 +426,13 @@ class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
 
         return include
 
+    @override
     def _persist_run(self, run: Run) -> None:
         # This is a legacy method only called once for an entire run tree
         # therefore not useful here
         pass
 
+    @override
     def _on_run_create(self, run: Run) -> None:
         """Start a run."""
         if self.root_id is None:
@@ -488,6 +490,7 @@ class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
             }
         )
 
+    @override
     def _on_run_update(self, run: Run) -> None:
         """Finish a `Run`."""
         try:
@@ -534,10 +537,11 @@ class LogStreamCallbackHandler(BaseTracer, _StreamingCallbackHandler):
             if run.id == self.root_id and self.auto_close:
                 self.send_stream.close()
 
+    @override
     def _on_llm_new_token(
         self,
         run: Run,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         chunk: GenerationChunk | ChatGenerationChunk | None,
     ) -> None:
         """Process new LLM token."""
@@ -705,7 +709,7 @@ async def _astream_log_implementation(
         callbacks.add_handler(stream, inherit=True)
         config["callbacks"] = callbacks
     else:
-        msg = (
+        msg = (  # type: ignore[unreachable]
             f"Unexpected type for callbacks: {callbacks}."
             "Expected None, list or AsyncCallbackManager."
         )

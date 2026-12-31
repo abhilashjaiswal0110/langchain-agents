@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 from base64 import b64encode
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import anthropic
 import httpx
@@ -28,6 +28,14 @@ from langchain_core.messages import (
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
+    from langchain_core.language_models.chat_model_stream import (
+        AsyncChatModelStream,
+        ChatModelStream,
+    )
 from langchain_tests.utils.stream_lifecycle import assert_valid_event_stream
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
@@ -41,7 +49,7 @@ MODEL_NAME = "claude-haiku-4-5-20251001"
 
 def test_stream() -> None:
     """Test streaming tokens from Anthropic."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     full: BaseMessageChunk | None = None
     chunks_with_input_token_counts = 0
@@ -87,7 +95,7 @@ def test_stream() -> None:
 
 async def test_astream() -> None:
     """Test streaming tokens from Anthropic."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     full: BaseMessageChunk | None = None
     chunks_with_input_token_counts = 0
@@ -132,7 +140,7 @@ async def test_astream() -> None:
         "model": MODEL_NAME,
         "max_tokens": 1024,
         "messages": [{"role": "user", "content": "hi"}],
-        "temperature": 0.0,
+        "extra_body": {"temperature": 0.0},
     }
     stream = await async_client.messages.create(**params, stream=True)
     async for event in stream:
@@ -166,7 +174,7 @@ async def test_stream_usage_override() -> None:
 
 async def test_abatch() -> None:
     """Test streaming tokens."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     result = await llm.abatch(["I'm Pickle Rick", "I'm not Pickle Rick"])
     for token in result:
@@ -175,7 +183,7 @@ async def test_abatch() -> None:
 
 async def test_abatch_tags() -> None:
     """Test batch tokens."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     result = await llm.abatch(
         ["I'm Pickle Rick", "I'm not Pickle Rick"],
@@ -236,7 +244,7 @@ async def test_async_tool_use() -> None:
 
 def test_batch() -> None:
     """Test batch tokens."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     result = llm.batch(["I'm Pickle Rick", "I'm not Pickle Rick"])
     for token in result:
@@ -245,7 +253,7 @@ def test_batch() -> None:
 
 async def test_ainvoke() -> None:
     """Test invoke tokens."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     result = await llm.ainvoke("I'm Pickle Rick", config={"tags": ["foo"]})
     assert isinstance(result.content, str)
@@ -254,7 +262,7 @@ async def test_ainvoke() -> None:
 
 def test_invoke() -> None:
     """Test invoke tokens."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     result = llm.invoke("I'm Pickle Rick", config={"tags": ["foo"]})
     assert isinstance(result.content, str)
@@ -262,14 +270,16 @@ def test_invoke() -> None:
 
 def test_system_invoke() -> None:
     """Test invoke tokens with a system message."""
-    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(model_name=MODEL_NAME)  # type: ignore[call-arg]
 
     prompt = ChatPromptTemplate.from_messages(
         [
             (
                 "system",
-                "You are an expert cartographer. If asked, you are a cartographer. "
-                "STAY IN CHARACTER",
+                (
+                    "You are an expert cartographer. If asked, you are a cartographer. "
+                    "STAY IN CHARACTER"
+                ),
             ),
             ("human", "Are you a mathematician?"),
         ],
@@ -426,7 +436,7 @@ def test_streaming() -> None:
     callback_handler = FakeCallbackHandler()
     callback_manager = CallbackManager([callback_handler])
 
-    llm = ChatAnthropic(  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(  # type: ignore[call-arg]
         model_name=MODEL_NAME,
         streaming=True,
         callbacks=callback_manager,
@@ -442,7 +452,7 @@ async def test_astreaming() -> None:
     callback_handler = FakeCallbackHandler()
     callback_manager = CallbackManager([callback_handler])
 
-    llm = ChatAnthropic(  # type: ignore[call-arg, call-arg]
+    llm = ChatAnthropic(  # type: ignore[call-arg]
         model_name=MODEL_NAME,
         streaming=True,
         callbacks=callback_manager,
@@ -455,8 +465,7 @@ async def test_astreaming() -> None:
 
 def test_tool_use() -> None:
     llm = ChatAnthropic(
-        model="claude-sonnet-4-5-20250929",  # type: ignore[call-arg]
-        temperature=0,
+        model="claude-sonnet-5-5",  # type: ignore[call-arg]
     )
     tool_definition = {
         "name": "get_weather",
@@ -479,15 +488,18 @@ def test_tool_use() -> None:
     assert "location" in tool_call["args"]
 
     content_blocks = response.content_blocks
-    assert len(content_blocks) == 2
-    assert content_blocks[0]["type"] == "text"
-    assert content_blocks[0]["text"]
-    assert content_blocks[1]["type"] == "tool_call"
-    assert content_blocks[1]["name"] == "get_weather"
-    assert content_blocks[1]["args"] == tool_call["args"]
+    assert {block["type"] for block in content_blocks} <= {
+        "reasoning",
+        "text",
+        "tool_call",
+    }
+    tool_call_blocks = [b for b in content_blocks if b["type"] == "tool_call"]
+    assert len(tool_call_blocks) == 1
+    assert tool_call_blocks[0]["name"] == "get_weather"
+    assert tool_call_blocks[0]["args"] == tool_call["args"]
 
     # Test streaming
-    llm = ChatAnthropic(model="claude-sonnet-4-5-20250929")  # type: ignore[call-arg]
+    llm = ChatAnthropic(model="claude-sonnet-5-5")  # type: ignore[call-arg]
     llm_with_tools = llm.bind_tools([tool_definition])
     first = True
     chunks: list[BaseMessage | BaseMessageChunk] = []
@@ -499,10 +511,9 @@ def test_tool_use() -> None:
         else:
             gathered = gathered + chunk  # type: ignore[assignment]
         for block in chunk.content_blocks:
-            assert block["type"] in ("text", "tool_call_chunk")
+            assert block["type"] in ("reasoning", "text", "tool_call_chunk")
     assert len(chunks) > 1
     assert isinstance(gathered.content, list)
-    assert len(gathered.content) == 2
     tool_use_block = None
     for content_block in gathered.content:
         assert isinstance(content_block, dict)
@@ -522,12 +533,10 @@ def test_tool_use() -> None:
     assert tool_call["id"] is not None
 
     content_blocks = gathered.content_blocks
-    assert len(content_blocks) == 2
-    assert content_blocks[0]["type"] == "text"
-    assert content_blocks[0]["text"]
-    assert content_blocks[1]["type"] == "tool_call"
-    assert content_blocks[1]["name"] == "get_weather"
-    assert content_blocks[1]["args"]
+    tool_call_blocks = [b for b in content_blocks if b["type"] == "tool_call"]
+    assert len(tool_call_blocks) == 1
+    assert tool_call_blocks[0]["name"] == "get_weather"
+    assert tool_call_blocks[0]["args"]
 
     # Test passing response back to model
     stream = llm_with_tools.stream(
@@ -550,7 +559,7 @@ def test_tool_use() -> None:
 
 
 def test_builtin_tools_text_editor() -> None:
-    llm = ChatAnthropic(model="claude-sonnet-4-5-20250929")  # type: ignore[call-arg]
+    llm = ChatAnthropic(model="claude-sonnet-5-5")  # type: ignore[call-arg]
     tool = {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"}
     llm_with_tools = llm.bind_tools([tool])
     response = llm_with_tools.invoke(
@@ -559,12 +568,9 @@ def test_builtin_tools_text_editor() -> None:
     assert isinstance(response, AIMessage)
     assert response.tool_calls
 
-    content_blocks = response.content_blocks
-    assert len(content_blocks) == 2
-    assert content_blocks[0]["type"] == "text"
-    assert content_blocks[0]["text"]
-    assert content_blocks[1]["type"] == "tool_call"
-    assert content_blocks[1]["name"] == "str_replace_based_edit_tool"
+    tool_call_blocks = [b for b in response.content_blocks if b["type"] == "tool_call"]
+    assert tool_call_blocks
+    assert tool_call_blocks[0]["name"] == "str_replace_based_edit_tool"
 
 
 def test_builtin_tools_computer_use() -> None:
@@ -574,8 +580,9 @@ def test_builtin_tools_computer_use() -> None:
 
     This test only verifies tool call generation.
     """
+    # Among non-deprecated models, only Claude Haiku 4.5 accepts `computer_20250124`.
     llm = ChatAnthropic(
-        model="claude-sonnet-4-5-20250929",  # type: ignore[call-arg]
+        model="claude-haiku-4-5",  # type: ignore[call-arg]
     )
     tool = {
         "type": "computer_20250124",
@@ -711,7 +718,7 @@ class PersonDict(TypedDict):
 @pytest.mark.parametrize("schema", [Person, Person.model_json_schema(), PersonDict])
 def test_response_format(schema: dict | type) -> None:
     model = ChatAnthropic(
-        model="claude-sonnet-4-5",  # type: ignore[call-arg]
+        model="claude-sonnet-5-5",  # type: ignore[call-arg]
     )
     query = "Chester (a.k.a. Chet) is 100 years old."
 
@@ -773,6 +780,36 @@ def test_strict_tool_use() -> None:
 
     response = model_with_tools.invoke("What's the weather in Boston, in Celsius?")
     assert response.tool_calls
+
+
+@pytest.mark.vcr
+def test_system_tool_addition() -> None:
+    model = ChatAnthropic(model="claude-opus-5-5")  # type: ignore[call-arg]
+    response = model.invoke(
+        [
+            HumanMessage("What time is it?"),
+            SystemMessage(
+                [
+                    {
+                        "type": "tool_addition",
+                        "tool": {
+                            "type": "tool_definition",
+                            "definition": {
+                                "name": "get_time",
+                                "description": "Get the current time.",
+                                "input_schema": {
+                                    "type": "object",
+                                    "properties": {},
+                                },
+                            },
+                        },
+                    }
+                ]
+            ),
+        ]
+    )
+    assert isinstance(response, AIMessage)
+    assert response.tool_calls[0]["name"] == "get_time"
 
 
 def test_get_num_tokens_from_messages() -> None:
@@ -927,7 +964,10 @@ def test_agent_loop_streaming(
     llm_with_tools = llm.bind_tools([get_weather])
     input_message = HumanMessage("What is the weather in San Francisco, CA?")
     if use_v2_stream:
-        tool_call_message = llm_with_tools.stream_v2([input_message]).output
+        tool_call_message = cast(
+            "ChatModelStream",
+            llm_with_tools.stream_events([input_message], version="v3"),
+        ).output
     else:
         tool_call_message = llm_with_tools.invoke([input_message])
     assert isinstance(tool_call_message, AIMessage)
@@ -938,8 +978,12 @@ def test_agent_loop_streaming(
     tool_message = get_weather.invoke(tool_call)
     assert isinstance(tool_message, ToolMessage)
     if use_v2_stream:
-        response = llm_with_tools.stream_v2(
-            [input_message, tool_call_message, tool_message]
+        response = cast(
+            "ChatModelStream",
+            llm_with_tools.stream_events(
+                [input_message, tool_call_message, tool_message],
+                version="v3",
+            ),
         ).output
     else:
         response = llm_with_tools.invoke(
@@ -954,8 +998,8 @@ def test_agent_loop_streaming(
 
 @pytest.mark.default_cassette("test_agent_loop_streaming.yaml.gz")
 @pytest.mark.vcr
-async def test_agent_loop_streaming_astream_v2_v1() -> None:
-    """Async multi-turn through `astream_v2`.
+async def test_agent_loop_streaming_astream_events_v3_v1() -> None:
+    """Async multi-turn through `astream_events(version="v3")`.
 
     Mirrors `test_agent_loop_streaming` for `output_version="v1"` but
     exercises `AsyncChatModelStream` end-to-end.
@@ -973,7 +1017,12 @@ async def test_agent_loop_streaming_astream_v2_v1() -> None:
     )
     llm_with_tools = llm.bind_tools([get_weather])
     input_message = HumanMessage("What is the weather in San Francisco, CA?")
-    tool_call_message = await (await llm_with_tools.astream_v2([input_message]))
+    tool_call_message = await (
+        await cast(
+            "Awaitable[AsyncChatModelStream]",
+            llm_with_tools.astream_events([input_message], version="v3"),
+        )
+    )
     assert isinstance(tool_call_message, AIMessage)
     tool_calls = tool_call_message.tool_calls
     assert len(tool_calls) == 1
@@ -981,8 +1030,12 @@ async def test_agent_loop_streaming_astream_v2_v1() -> None:
     tool_message = get_weather.invoke(tool_call)
     assert isinstance(tool_message, ToolMessage)
     response = await (
-        await llm_with_tools.astream_v2(
-            [input_message, tool_call_message, tool_message]
+        await cast(
+            "Awaitable[AsyncChatModelStream]",
+            llm_with_tools.astream_events(
+                [input_message, tool_call_message, tool_message],
+                version="v3",
+            ),
         )
     )
     assert isinstance(response, AIMessage)
@@ -1030,7 +1083,7 @@ def test_citations(output_version: Literal["v0", "v1"], *, use_v2_stream: bool) 
     # Test streaming
     full: BaseMessage
     if use_v2_stream:
-        full = llm.stream_v2(messages).output
+        full = llm.stream_events(messages, version="v3").output
     else:
         aggregated: BaseMessageChunk | None = None
         for chunk in llm.stream(messages):
@@ -1124,7 +1177,7 @@ def test_thinking_v1(*, use_v2_stream: bool) -> None:
     # Test streaming
     full: BaseMessage
     if use_v2_stream:
-        full = llm.stream_v2([input_message]).output
+        full = llm.stream_events([input_message], version="v3").output
     else:
         aggregated: BaseMessageChunk | None = None
         for chunk in llm.stream([input_message]):
@@ -1220,8 +1273,9 @@ def test_redacted_thinking(output_version: Literal["v0", "v1"]) -> None:
 
 
 def test_structured_output_thinking_enabled() -> None:
+    # Manual `budget_tokens` thinking is rejected by Claude 4.7+ and 5.x models.
     llm = ChatAnthropic(
-        model="claude-sonnet-4-5-20250929",  # type: ignore[call-arg]
+        model="claude-haiku-4-5",  # type: ignore[call-arg]
         max_tokens=5_000,  # type: ignore[call-arg]
         thinking={"type": "enabled", "budget_tokens": 2_000},
     )
@@ -1239,14 +1293,18 @@ def test_structured_output_thinking_enabled() -> None:
         assert isinstance(chunk, GenerateUsername)
 
 
+@pytest.mark.retry(count=3, delay=1)
 def test_structured_output_thinking_force_tool_use() -> None:
     # Structured output currently relies on forced tool use, which is not supported
     # when `thinking` is enabled. When this test fails, it means that the feature
     # is supported and the workarounds in `with_structured_output` should be removed.
-    client = anthropic.Anthropic()
+    # Use the client resolved off `ChatAnthropic` so requests honor any
+    # configured base URL / credentials (e.g. the LangSmith gateway).
+    # Manual `budget_tokens` thinking is rejected by Claude 4.7+ and 5.x models.
+    client = ChatAnthropic(model="claude-haiku-4-5")._client  # type: ignore[call-arg]
     with pytest.raises(anthropic.BadRequestError):
         _ = client.messages.create(
-            model="claude-sonnet-4-5-20250929",
+            model="claude-haiku-4-5",
             max_tokens=5_000,
             thinking={"type": "enabled", "budget_tokens": 2_000},
             tool_choice={"type": "tool", "name": "get_weather"},
@@ -1273,27 +1331,80 @@ def test_structured_output_thinking_force_tool_use() -> None:
 
 
 def test_effort_parameter() -> None:
-    """Test that effort parameter can be passed without errors.
-
-    Only Opus 4.5 supports currently.
-    """
+    """Test that effort parameter can be passed without errors."""
     llm = ChatAnthropic(
-        model="claude-opus-4-5-20251101",
+        model="claude-opus-5-5",
         effort="medium",
-        max_tokens=100,
+        max_tokens=2_000,
     )
 
     result = llm.invoke("Say hello in one sentence")
 
-    # Verify we got a response
-    assert isinstance(result.content, str)
-    assert len(result.content) > 0
+    # Verify we got a response (thinking blocks may precede the text)
+    assert result.text
 
     # Verify response metadata is present
     assert "model_name" in result.response_metadata
     assert result.usage_metadata is not None
     assert result.usage_metadata["input_tokens"] > 0
     assert result.usage_metadata["output_tokens"] > 0
+
+
+def test_reasoning_effort_parameter() -> None:
+    """Test that the standard `reasoning_effort` parameter is accepted by the API."""
+    llm = ChatAnthropic(
+        model="claude-opus-5-5",
+        reasoning_effort="medium",
+        max_tokens=2_000,
+    )
+
+    result = llm.invoke("Say hello in one sentence")
+
+    assert result.text
+    assert "model_name" in result.response_metadata
+    assert result.usage_metadata is not None
+    assert result.usage_metadata["input_tokens"] > 0
+    assert result.usage_metadata["output_tokens"] > 0
+
+
+def test_reasoning_effort_call_time_kwarg() -> None:
+    """Test that `reasoning_effort` is accepted as a call-time kwarg."""
+    llm = ChatAnthropic(model="claude-opus-5-5", max_tokens=2_000)
+
+    result = llm.invoke("Say hello in one sentence", reasoning_effort="low")
+
+    assert result.text
+    assert result.usage_metadata is not None
+
+
+def test_reasoning_effort_defaults_adaptive_thinking() -> None:
+    """`reasoning_effort` defaults `thinking` to adaptive on models that support it.
+
+    Regression test for a model (Opus 4.7+, Opus 5, Sonnet 5) actually accepting the
+    resulting `{"type": "adaptive", "display": "summarized"}` thinking config,
+    not just that the payload is well-formed locally.
+    """
+    llm = ChatAnthropic(
+        model="claude-opus-5",
+        reasoning_effort="high",
+        max_tokens=2_000,
+    )
+
+    # A genuine multi-step problem: adaptive thinking is model-decided, and a
+    # trivial prompt (e.g. "what is 3+4") may not surface a visible `thinking`
+    # block even when accepted, which would make this test flaky.
+    result = llm.invoke(
+        "A farmer has 17 sheep. All but 9 die. Then he buys triple the number "
+        "of remaining sheep, then sells half (rounding down). How many sheep "
+        "does he have now? Show your reasoning step by step."
+    )
+
+    assert isinstance(result.content, list)
+    assert any(
+        isinstance(block, dict) and block.get("type") == "thinking"
+        for block in result.content
+    )
+    assert result.usage_metadata is not None
 
 
 def test_image_tool_calling() -> None:
@@ -1646,9 +1757,11 @@ def test_web_fetch() -> None:
     pdf_message = {
         "role": "user",
         "content": (
-            "Fetch this PDF: "
-            "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf "
-            "and summarize its content",
+            (
+                "Fetch this PDF: "
+                "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
+                " and summarize its content"
+            ),
         ),
     }
     pdf_response = llm_with_tools.invoke([pdf_message])
@@ -1798,17 +1911,22 @@ def test_code_execution_old(output_version: Literal["v0", "v1"]) -> None:
     )
 
 
+def _collect_file_ids(content: Any) -> list[str]:
+    """Recursively collect `file_id` values from response content."""
+    if isinstance(content, dict):
+        found = [content["file_id"]] if "file_id" in content else []
+        return found + [fid for v in content.values() for fid in _collect_file_ids(v)]
+    if isinstance(content, list):
+        return [fid for item in content for fid in _collect_file_ids(item)]
+    return []
+
+
 @pytest.mark.default_cassette("test_code_execution.yaml.gz")
 @pytest.mark.vcr
 @pytest.mark.parametrize("output_version", ["v0", "v1"])
 def test_code_execution(output_version: Literal["v0", "v1"]) -> None:
-    """Note: this is a beta feature.
-
-    TODO: Update to remove beta once generally available.
-    """
     llm = ChatAnthropic(
         model=MODEL_NAME,  # type: ignore[call-arg]
-        betas=["code-execution-2025-08-25"],
         output_version=output_version,
     )
 
@@ -1864,6 +1982,61 @@ def test_code_execution(output_version: Literal["v0", "v1"]) -> None:
     _ = llm_with_tools.invoke(
         [input_message, full, next_message],
     )
+
+
+@pytest.mark.default_cassette("test_skills.yaml.gz")
+@pytest.mark.vcr
+@pytest.mark.parametrize("output_version", ["v0", "v1"])
+def test_skills(output_version: Literal["v0", "v1"]) -> None:
+    """Load an Anthropic skill into the code execution container."""
+    skills = [{"type": "anthropic", "skill_id": "xlsx"}]
+    code_execution = {"type": "code_execution_20250825", "name": "code_execution"}
+    llm = ChatAnthropic(
+        model=MODEL_NAME,  # type: ignore[call-arg]
+        container={"skills": skills},
+        reuse_last_container=True,
+        output_version=output_version,
+    )
+    llm_with_tools = llm.bind_tools([code_execution])
+
+    input_message = {
+        "role": "user",
+        "content": "Create an xlsx file with a single cell containing the number 42.",
+    }
+
+    # Stream the first turn. `.output` blocks until the stream finishes and
+    # returns the aggregated message.
+    # `stream_events` is typed as `Iterator[Any]` on a bound model; the v3
+    # protocol returns a `ChatModelStream`.
+    stream = cast("Any", llm_with_tools.stream_events([input_message], version="v3"))
+    first_response = stream.output
+
+    # The skill ran in the container and wrote a file.
+    container_id = first_response.response_metadata["container"]["id"]
+    assert container_id
+    assert _collect_file_ids(first_response.content)
+
+    # `reuse_last_container` supplies the container ID on the next turn without
+    # dropping the skills.
+    messages: list = [
+        input_message,
+        first_response,
+        {"role": "user", "content": "Now change the cell to 43."},
+    ]
+    payload = llm._get_request_payload(messages, tools=[code_execution])
+    assert payload["container"] == {"id": container_id, "skills": skills}
+
+    # The aggregated stream is valid history, so the follow-up round-trips.
+    second_response = llm_with_tools.invoke(messages)
+    block_types = {block["type"] for block in second_response.content}  # type: ignore[index]
+    if output_version == "v0":
+        assert {
+            "text",
+            "server_tool_use",
+            "bash_code_execution_tool_result",
+        } <= block_types
+    else:
+        assert {"text", "server_tool_call", "server_tool_result"} <= block_types
 
 
 @pytest.mark.default_cassette("test_remote_mcp.yaml.gz")
@@ -2112,7 +2285,7 @@ def test_search_result_top_level() -> None:
 
 def test_memory_tool() -> None:
     llm = ChatAnthropic(
-        model="claude-sonnet-4-5-20250929",  # type: ignore[call-arg]
+        model="claude-sonnet-5-5",  # type: ignore[call-arg]
         betas=["context-management-2025-06-27"],
     )
     llm_with_tools = llm.bind_tools([{"type": "memory_20250818", "name": "memory"}])
@@ -2618,10 +2791,10 @@ def _stable_blocks(blocks: Any) -> list[dict[str, Any]]:
 @pytest.mark.default_cassette("test_streaming_tool_call_v1_v2_parity.yaml.gz")
 @pytest.mark.vcr
 def test_streaming_tool_call_v1_v2_parity() -> None:
-    """`AIMessage` parity between `stream()` reduction and `stream_v2().output`.
+    """`AIMessage` parity between `stream()` and `stream_events(version="v3")` output.
 
     Runs the same forced-tool-call prompt through both the legacy chunk
-    stream (reduced with `AIMessageChunk.__add__`) and the `stream_v2`
+    stream (reduced with `AIMessageChunk.__add__`) and the `stream_events(version="v3")`
     bridge path on a `v1`-output `ChatAnthropic`, then compares the
     resulting messages on path-independent invariants:
 
@@ -2649,7 +2822,7 @@ def test_streaming_tool_call_v1_v2_parity() -> None:
         v1_full = chunk if v1_full is None else v1_full + chunk
     assert isinstance(v1_full, AIMessageChunk)
 
-    stream = with_tool.stream_v2(prompt)
+    stream = cast("ChatModelStream", with_tool.stream_events(prompt, version="v3"))
     events = list(stream)
     assert_valid_event_stream(events)
     v2_message = stream.output

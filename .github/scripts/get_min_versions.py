@@ -1,34 +1,48 @@
 """Get minimum versions of dependencies from a pyproject.toml file."""
 
-import sys
-from collections import defaultdict
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    # For Python 3.10 and below, which doesnt have stdlib tomllib
-    import tomli as tomllib
-
 import re
+import sys
+import tomllib
+from collections import defaultdict
 from typing import List
 
 import requests
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version, parse
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 MIN_VERSION_LIBS = [
     "langchain-core",
+    "langchain-openai",
     "langchain",
     "langchain-text-splitters",
     "numpy",
     "SQLAlchemy",
+    "anthropic",
+    "openai",
 ]
+
+# PyPI occasionally times out or returns 5xx; a single blip used to fail the
+# whole CI run. Retry connect/read errors and transient statuses with
+# exponential backoff, honoring `Retry-After`.
+_PYPI_RETRY = Retry(
+    total=4,
+    backoff_factor=1.0,
+    status_forcelist=(408, 425, 429, 500, 502, 503, 504),
+    allowed_methods=frozenset({"GET"}),
+    respect_retry_after_header=True,
+    raise_on_status=False,
+)
+_PYPI_SESSION = requests.Session()
+_PYPI_SESSION.mount("https://", HTTPAdapter(max_retries=_PYPI_RETRY))
 
 # some libs only get checked on release because of simultaneous changes in
 # multiple libs
 SKIP_IF_PULL_REQUEST = [
     "langchain-core",
+    "langchain-openai",
     "langchain-text-splitters",
     "langchain",
 ]
@@ -48,7 +62,7 @@ def get_pypi_versions(package_name: str) -> List[str]:
         KeyError: If package not found or response format unexpected
     """
     pypi_url = f"https://pypi.org/pypi/{package_name}/json"
-    response = requests.get(pypi_url, timeout=10.0)
+    response = _PYPI_SESSION.get(pypi_url, timeout=10.0)
     response.raise_for_status()
     return list(response.json()["releases"].keys())
 
@@ -124,6 +138,15 @@ def get_min_version_from_toml(
         requirement = Requirement(dep)
         dependencies[requirement.name].append(requirement)
 
+    # Optional extras only contribute floors for libs not already required, and
+    # only when they declare a version range to take a minimum from.
+    required = set(dependencies)
+    for deps in toml_data["project"].get("optional-dependencies", {}).values():
+        for dep in deps:
+            requirement = Requirement(dep)
+            if requirement.name not in required and requirement.specifier:
+                dependencies[requirement.name].append(requirement)
+
     # Initialize a dictionary to store the minimum versions
     min_versions = {}
 
@@ -195,5 +218,21 @@ if __name__ == "__main__":
 
     # Call the function to get the minimum versions
     min_versions = get_min_version_from_toml(toml_file, versions_for, python_version)
+
+    # A `None` value means no *published* version on PyPI satisfies the declared
+    # constraint, e.g. a `release(...)` PR bumped a minimum pin to a version that
+    # has not shipped yet. Emitting `pkg==None` would be passed verbatim to
+    # `uv pip install` in the release workflow's minimum-version test step,
+    # producing a cryptic install failure, so fail loudly here instead.
+    unresolved = [lib for lib, version in min_versions.items() if version is None]
+    if unresolved:
+        print(
+            "ERROR: no published version on PyPI satisfies the declared constraint "
+            f"for: {', '.join(sorted(unresolved))}. A release likely pinned a "
+            "dependency to a version that is not yet published. Release the "
+            "dependency first, or relax the pin.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     print(" ".join([f"{lib}=={version}" for lib, version in min_versions.items()]))

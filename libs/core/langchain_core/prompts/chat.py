@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import (
     Annotated,
     Any,
+    Self,
     TypedDict,
     TypeVar,
     cast,
@@ -20,7 +21,7 @@ from pydantic import (
     SkipValidation,
     model_validator,
 )
-from typing_extensions import Self, override
+from typing_extensions import override
 
 from langchain_core._api import deprecated
 from langchain_core.messages import (
@@ -33,7 +34,7 @@ from langchain_core.messages import (
     convert_to_messages,
 )
 from langchain_core.messages.base import get_msg_title_repr
-from langchain_core.prompt_values import ChatPromptValue, ImageURL
+from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.prompts.base import BasePromptTemplate
 from langchain_core.prompts.dict import DictPromptTemplate
 from langchain_core.prompts.image import ImagePromptTemplate
@@ -161,6 +162,7 @@ class MessagesPlaceholder(BaseMessagePromptTemplate):
         # b/c these are BaseModel classes.
         super().__init__(variable_name=variable_name, optional=optional, **kwargs)  # type: ignore[call-arg,unused-ignore]
 
+    @override
     def format_messages(self, **kwargs: Any) -> list[BaseMessage]:
         """Format messages from kwargs.
 
@@ -190,6 +192,7 @@ class MessagesPlaceholder(BaseMessagePromptTemplate):
         return value
 
     @property
+    @override
     def input_variables(self) -> list[str]:
         """Input variables for this prompt template.
 
@@ -229,7 +232,7 @@ class BaseStringMessagePromptTemplate(BaseMessagePromptTemplate, ABC):
     prompt: StringPromptTemplate
     """String prompt template."""
 
-    additional_kwargs: dict = Field(default_factory=dict)
+    additional_kwargs: dict[str, Any] = Field(default_factory=dict)
     """Additional keyword arguments to pass to the prompt template."""
 
     @classmethod
@@ -304,6 +307,7 @@ class BaseStringMessagePromptTemplate(BaseMessagePromptTemplate, ABC):
         """
         return self.format(**kwargs)
 
+    @override
     def format_messages(self, **kwargs: Any) -> list[BaseMessage]:
         """Format messages from kwargs.
 
@@ -315,6 +319,7 @@ class BaseStringMessagePromptTemplate(BaseMessagePromptTemplate, ABC):
         """
         return [self.format(**kwargs)]
 
+    @override
     async def aformat_messages(self, **kwargs: Any) -> list[BaseMessage]:
         """Async format messages from kwargs.
 
@@ -327,6 +332,7 @@ class BaseStringMessagePromptTemplate(BaseMessagePromptTemplate, ABC):
         return [await self.aformat(**kwargs)]
 
     @property
+    @override
     def input_variables(self) -> list[str]:
         """Input variables for this prompt template.
 
@@ -357,6 +363,7 @@ class ChatMessagePromptTemplate(BaseStringMessagePromptTemplate):
     role: str
     """Role of the message."""
 
+    @override
     def format(self, **kwargs: Any) -> BaseMessage:
         """Format the prompt template.
 
@@ -371,6 +378,7 @@ class ChatMessagePromptTemplate(BaseStringMessagePromptTemplate):
             content=text, role=self.role, additional_kwargs=self.additional_kwargs
         )
 
+    @override
     async def aformat(self, **kwargs: Any) -> BaseMessage:
         """Async format the prompt template.
 
@@ -387,11 +395,11 @@ class ChatMessagePromptTemplate(BaseStringMessagePromptTemplate):
 
 
 class _TextTemplateParam(TypedDict, total=False):
-    text: str | dict
+    text: str | dict[str, Any]
 
 
 class _ImageTemplateParam(TypedDict, total=False):
-    image_url: str | dict
+    image_url: str | dict[str, Any]
 
 
 class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
@@ -402,7 +410,7 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
         | list[StringPromptTemplate | ImagePromptTemplate | DictPromptTemplate]
     )
     """Prompt template."""
-    additional_kwargs: dict = Field(default_factory=dict)
+    additional_kwargs: dict[str, Any] = Field(default_factory=dict)
     """Additional keyword arguments to pass to the prompt template."""
 
     _msg_class: type[BaseMessage]
@@ -411,7 +419,7 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
     def from_template(
         cls: type[Self],
         template: str
-        | list[str | _TextTemplateParam | _ImageTemplateParam | dict[str, Any]],
+        | Sequence[str | _TextTemplateParam | _ImageTemplateParam | dict[str, Any]],
         template_format: PromptTemplateFormat = "f-string",
         *,
         partial_variables: dict[str, Any] | None = None,
@@ -434,14 +442,18 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
         Raises:
             ValueError: If the template is not a string or list of strings.
         """
+        prompt: (
+            StringPromptTemplate
+            | list[StringPromptTemplate | ImagePromptTemplate | DictPromptTemplate]
+        )
         if isinstance(template, str):
-            prompt: StringPromptTemplate | list = PromptTemplate.from_template(
+            prompt = PromptTemplate.from_template(
                 template,
                 template_format=template_format,
                 partial_variables=partial_variables,
             )
             return cls(prompt=prompt, **kwargs)
-        if isinstance(template, list):
+        if isinstance(template, Sequence):
             if (partial_variables is not None) and len(partial_variables) > 0:
                 msg = "Partial variables are not supported for list of templates."
                 raise ValueError(msg)
@@ -506,7 +518,7 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
                             template_format=template_format,
                         )
                     else:
-                        msg = f"Invalid image template: {tmpl}"
+                        msg = f"Invalid image template: {tmpl}"  # type: ignore[unreachable]
                         raise ValueError(msg)
                     prompt.append(img_template_obj)
                 elif isinstance(tmpl, dict):
@@ -523,10 +535,10 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
                     )
                     prompt.append(data_template_obj)
                 else:
-                    msg = f"Invalid template: {tmpl}"
+                    msg = f"Invalid template: {tmpl}"  # type: ignore[unreachable]
                     raise ValueError(msg)
             return cls(prompt=prompt, **kwargs)
-        msg = f"Invalid template: {template}"
+        msg = f"Invalid template: {template}"  # type: ignore[unreachable]
         raise ValueError(msg)
 
     @classmethod
@@ -549,6 +561,7 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
         template = Path(template_file).read_text(encoding="utf-8")
         return cls.from_template(template, input_variables=input_variables, **kwargs)
 
+    @override
     def format_messages(self, **kwargs: Any) -> list[BaseMessage]:
         """Format messages from kwargs.
 
@@ -560,6 +573,7 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
         """
         return [self.format(**kwargs)]
 
+    @override
     async def aformat_messages(self, **kwargs: Any) -> list[BaseMessage]:
         """Async format messages from kwargs.
 
@@ -572,6 +586,7 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
         return [await self.aformat(**kwargs)]
 
     @property
+    @override
     def input_variables(self) -> list[str]:
         """Input variables for this prompt template.
 
@@ -595,18 +610,18 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
             return self._msg_class(
                 content=text, additional_kwargs=self.additional_kwargs
             )
-        content: list = []
+        content: list[str | dict[str, Any]] = []
         for prompt in self.prompt:
             inputs = {var: kwargs[var] for var in prompt.input_variables}
             if isinstance(prompt, StringPromptTemplate):
-                formatted_text: str = prompt.format(**inputs)
+                formatted_text = prompt.format(**inputs)
                 if formatted_text != "":
                     content.append({"type": "text", "text": formatted_text})
             elif isinstance(prompt, ImagePromptTemplate):
-                formatted_image: ImageURL = prompt.format(**inputs)
+                formatted_image = prompt.format(**inputs)
                 content.append({"type": "image_url", "image_url": formatted_image})
             elif isinstance(prompt, DictPromptTemplate):
-                formatted_dict: dict[str, Any] = prompt.format(**inputs)
+                formatted_dict = prompt.format(**inputs)
                 content.append(formatted_dict)
         return self._msg_class(
             content=content, additional_kwargs=self.additional_kwargs
@@ -626,18 +641,18 @@ class _StringImageMessagePromptTemplate(BaseMessagePromptTemplate):
             return self._msg_class(
                 content=text, additional_kwargs=self.additional_kwargs
             )
-        content: list = []
+        content: list[str | dict[str, Any]] = []
         for prompt in self.prompt:
             inputs = {var: kwargs[var] for var in prompt.input_variables}
             if isinstance(prompt, StringPromptTemplate):
-                formatted_text: str = await prompt.aformat(**inputs)
+                formatted_text = await prompt.aformat(**inputs)
                 if formatted_text != "":
                     content.append({"type": "text", "text": formatted_text})
             elif isinstance(prompt, ImagePromptTemplate):
-                formatted_image: ImageURL = await prompt.aformat(**inputs)
+                formatted_image = await prompt.aformat(**inputs)
                 content.append({"type": "image_url", "image_url": formatted_image})
             elif isinstance(prompt, DictPromptTemplate):
-                formatted_dict: dict[str, Any] = prompt.format(**inputs)
+                formatted_dict = prompt.format(**inputs)
                 content.append(formatted_dict)
         return self._msg_class(
             content=content, additional_kwargs=self.additional_kwargs
@@ -688,14 +703,15 @@ class SystemMessagePromptTemplate(_StringImageMessagePromptTemplate):
     _msg_class: type[BaseMessage] = SystemMessage
 
 
-class BaseChatPromptTemplate(BasePromptTemplate, ABC):
+class BaseChatPromptTemplate(BasePromptTemplate[str], ABC):
     """Base class for chat prompt templates."""
 
     @property
     @override
-    def lc_attributes(self) -> dict:
+    def lc_attributes(self) -> dict[str, Any]:
         return {"input_variables": self.input_variables}
 
+    @override
     def format(self, **kwargs: Any) -> str:
         """Format the chat template into a string.
 
@@ -708,6 +724,7 @@ class BaseChatPromptTemplate(BasePromptTemplate, ABC):
         """
         return self.format_prompt(**kwargs).to_string()
 
+    @override
     async def aformat(self, **kwargs: Any) -> str:
         """Async format the chat template into a string.
 
@@ -720,6 +737,7 @@ class BaseChatPromptTemplate(BasePromptTemplate, ABC):
         """
         return (await self.aformat_prompt(**kwargs)).to_string()
 
+    @override
     def format_prompt(self, **kwargs: Any) -> ChatPromptValue:
         """Format prompt.
 
@@ -731,6 +749,7 @@ class BaseChatPromptTemplate(BasePromptTemplate, ABC):
         messages = self.format_messages(**kwargs)
         return ChatPromptValue(messages=messages)
 
+    @override
     async def aformat_prompt(self, **kwargs: Any) -> ChatPromptValue:
         """Async format prompt.
 
@@ -781,7 +800,7 @@ MessageLike = BaseMessagePromptTemplate | BaseMessage | BaseChatPromptTemplate
 
 MessageLikeRepresentation = (
     MessageLike
-    | tuple[str | type, str | Sequence[dict] | Sequence[object]]
+    | tuple[str | type, str | Sequence[dict[str, Any]] | Sequence[object]]
     | str
     | dict[str, Any]
 )
@@ -996,6 +1015,7 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
         cast("type[ChatPromptTemplate]", super()).__init__(messages=messages_, **kwargs)
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 
@@ -1046,7 +1066,7 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
 
     @model_validator(mode="before")
     @classmethod
-    def validate_input_variables(cls, values: dict) -> Any:
+    def validate_input_variables(cls, values: dict[str, Any]) -> Any:
         """Validate input variables.
 
         If `input_variables` is not set, it will be set to the union of all input
@@ -1062,7 +1082,7 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
             ValueError: If input variables do not match.
         """
         messages = values["messages"]
-        input_vars: set = set()
+        input_vars: set[str] = set()
         optional_variables = set()
         input_types: dict[str, Any] = values.get("input_types", {})
         for message in messages:
@@ -1167,6 +1187,7 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
         """
         return cls(messages, template_format=template_format)
 
+    @override
     def format_messages(self, **kwargs: Any) -> list[BaseMessage]:
         """Format the chat template into a list of finalized messages.
 
@@ -1191,10 +1212,11 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
                 message = message_template.format_messages(**kwargs)
                 result.extend(message)
             else:
-                msg = f"Unexpected input: {message_template}"
+                msg = f"Unexpected input: {message_template}"  # type: ignore[unreachable]
                 raise ValueError(msg)  # noqa: TRY004
         return result
 
+    @override
     async def aformat_messages(self, **kwargs: Any) -> list[BaseMessage]:
         """Async format the chat template into a list of finalized messages.
 
@@ -1219,10 +1241,11 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
                 message = await message_template.aformat_messages(**kwargs)
                 result.extend(message)
             else:
-                msg = f"Unexpected input: {message_template}"
+                msg = f"Unexpected input: {message_template}"  # type: ignore[unreachable]
                 raise ValueError(msg)  # noqa:TRY004
         return result
 
+    @override
     def partial(self, **kwargs: Any) -> ChatPromptTemplate:
         """Get a new `ChatPromptTemplate` with some input variables already filled in.
 
@@ -1302,6 +1325,7 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
         return len(self.messages)
 
     @property
+    @override
     def _prompt_type(self) -> str:
         """Name of prompt type. Used for serialization."""
         return "chat"
@@ -1312,6 +1336,7 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
         alternative="Use `dumpd`/`dumps` from `langchain_core.load` to serialize "
         "prompts and `load`/`loads` to deserialize them.",
     )
+    @override
     def save(self, file_path: Path | str) -> None:
         """Save prompt to file.
 
@@ -1336,7 +1361,7 @@ class ChatPromptTemplate(BaseChatPromptTemplate):
 
 def _create_template_from_message_type(
     message_type: str,
-    template: str | list,
+    template: str | list[str | dict[str, Any] | bool],
     template_format: PromptTemplateFormat = "f-string",
 ) -> BaseMessagePromptTemplate:
     """Create a message prompt template from a message type and template string.
@@ -1354,7 +1379,7 @@ def _create_template_from_message_type(
     """
     if message_type in {"human", "user"}:
         message: BaseMessagePromptTemplate = HumanMessagePromptTemplate.from_template(
-            template, template_format=template_format
+            cast("str", template), template_format=template_format
         )
     elif message_type in {"ai", "assistant"}:
         message = AIMessagePromptTemplate.from_template(
@@ -1458,7 +1483,7 @@ def _convert_to_message_template(
             template = message["content"]
         else:
             if len(message) != 2:  # noqa: PLR2004
-                msg = f"Expected 2-tuple of (role, template), got {message}"
+                msg = f"Expected 2-tuple of (role, template), got {message}"  # type: ignore[unreachable]
                 raise ValueError(msg)
             message_type_str, template = message
 
@@ -1481,7 +1506,7 @@ def _convert_to_message_template(
                 )
             )
     else:
-        msg = f"Unsupported message type: {type(message)}"
+        msg = f"Unsupported message type: {type(message)}"  # type: ignore[unreachable]
         raise NotImplementedError(msg)
 
     return message_

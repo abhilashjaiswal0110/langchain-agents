@@ -22,6 +22,7 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import ConfigDict, Field, model_validator
+from typing_extensions import override
 
 from langchain_core.load.serializable import Serializable
 
@@ -52,7 +53,7 @@ class BaseMedia(Serializable):
     as a UUID, but this will not be enforced.
     """
 
-    metadata: dict = Field(default_factory=dict)
+    metadata: dict[Any, Any] = Field(default_factory=dict)
     """Arbitrary metadata associated with the content."""
 
 
@@ -218,7 +219,7 @@ class Blob(BaseMedia):
         encoding: str = "utf-8",
         mime_type: str | None = None,
         guess_type: bool = True,
-        metadata: dict | None = None,
+        metadata: dict[Any, Any] | None = None,
     ) -> Blob:
         """Load the blob from a path like object.
 
@@ -255,7 +256,7 @@ class Blob(BaseMedia):
         encoding: str = "utf-8",
         mime_type: str | None = None,
         path: str | None = None,
-        metadata: dict | None = None,
+        metadata: dict[Any, Any] | None = None,
     ) -> Blob:
         """Initialize the `Blob` from in-memory data.
 
@@ -277,6 +278,7 @@ class Blob(BaseMedia):
             metadata=metadata if metadata is not None else {},
         )
 
+    @override
     def __repr__(self) -> str:
         """Return the blob representation."""
         str_repr = f"Blob {id(self)}"
@@ -315,11 +317,13 @@ class Document(BaseMedia):
         super().__init__(page_content=page_content, **kwargs)  # type: ignore[call-arg,unused-ignore]
 
     @classmethod
+    @override
     def is_lc_serializable(cls) -> bool:
         """Return `True` as this class is serializable."""
         return True
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 
@@ -328,6 +332,7 @@ class Document(BaseMedia):
         """
         return ["langchain", "schema", "document"]
 
+    @override
     def __str__(self) -> str:
         """Override `__str__` to restrict it to page_content and metadata.
 

@@ -216,10 +216,12 @@ class FakeChatModel(SimpleChatModel):
         return ChatResult(generations=[generation])
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "fake-chat-model"
 
     @property
+    @override
     def _identifying_params(self) -> dict[str, Any]:
         return {"key": "fake"}
 
@@ -263,6 +265,7 @@ class GenericFakeChatModel(BaseChatModel):
         generation = ChatGeneration(message=message_)
         return ChatResult(generations=[generation])
 
+    @override
     def _stream(
         self,
         messages: list[BaseMessage],
@@ -274,7 +277,7 @@ class GenericFakeChatModel(BaseChatModel):
             messages, stop=stop, run_manager=run_manager, **kwargs
         )
         if not isinstance(chat_result, ChatResult):
-            msg = (
+            msg = (  # type: ignore[unreachable]
                 f"Expected generate to return a ChatResult, "
                 f"but got {type(chat_result)} instead."
             )
@@ -367,6 +370,7 @@ class GenericFakeChatModel(BaseChatModel):
                     yield chunk
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "generic-fake-chat-model"
 
@@ -392,5 +396,6 @@ class ParrotFakeChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=messages[-1])])
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "parrot-fake-chat-model"

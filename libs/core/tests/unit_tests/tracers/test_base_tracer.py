@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -11,13 +11,13 @@ import langsmith
 import pytest
 from freezegun import freeze_time
 from langsmith import Client, traceable
+from typing_extensions import override
 
 from langchain_core.callbacks import CallbackManager
 from langchain_core.exceptions import TracerException
 from langchain_core.messages import HumanMessage
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import chain as as_runnable
-from langchain_core.tracers._compat import pydantic_to_dict
 from langchain_core.tracers.base import BaseTracer
 from langchain_core.tracers.schemas import Run
 
@@ -33,6 +33,7 @@ class FakeTracer(BaseTracer):
         super().__init__()
         self.runs: list[Run] = []
 
+    @override
     def _persist_run(self, run: Run) -> None:
         """Persist a run."""
         self.runs.append(run)
@@ -45,9 +46,9 @@ def _compare_run_with_error(run: Any, expected_run: Any) -> None:
             run.child_runs, expected_run.child_runs, strict=False
         ):
             _compare_run_with_error(received, expected)
-    received = pydantic_to_dict(run, exclude={"child_runs"})
+    received = run.model_dump(exclude={"child_runs"})
     received_err = received.pop("error")
-    expected = pydantic_to_dict(expected_run, exclude={"child_runs"})
+    expected = expected_run.model_dump(exclude={"child_runs"})
     expected_err = expected.pop("error")
 
     assert received == expected
@@ -66,11 +67,11 @@ def test_tracer_llm_run() -> None:
         id=uuid,
         name="llm",
         parent_run_id=None,
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "end", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "end", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized=SERIALIZED,
@@ -99,11 +100,11 @@ def test_tracer_chat_model_run() -> None:
     compare_run = Run(
         id=str(run_managers[0].run_id),
         name="chat_model",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "end", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "end", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized=SERIALIZED_CHAT,
@@ -135,11 +136,11 @@ def test_tracer_multiple_llm_runs() -> None:
     compare_run = Run(
         id=uuid,
         name="llm",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "end", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "end", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized=SERIALIZED,
@@ -167,11 +168,11 @@ def test_tracer_chain_run() -> None:
     compare_run = Run(
         id=str(uuid),
         name="chain",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "end", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "end", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized={"name": "chain"},
@@ -196,11 +197,11 @@ def test_tracer_tool_run() -> None:
     compare_run = Run(
         id=str(uuid),
         name="tool",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "end", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "end", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized={"name": "tool"},
@@ -225,11 +226,11 @@ def test_tracer_tool_run_preserves_structured_inputs() -> None:
     compare_run = Run(
         id=str(uuid),
         name="tool",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "end", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "end", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized={"name": "tool"},
@@ -291,11 +292,11 @@ def test_tracer_nested_run() -> None:
         id=str(chain_uuid),
         name="chain",
         error=None,
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "end", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "end", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized={"name": "chain"},
@@ -309,11 +310,11 @@ def test_tracer_nested_run() -> None:
                 id=tool_uuid,
                 name="tool",
                 parent_run_id=chain_uuid,
-                start_time=datetime.now(timezone.utc),
-                end_time=datetime.now(timezone.utc),
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC),
                 events=[
-                    {"name": "start", "time": datetime.now(timezone.utc)},
-                    {"name": "end", "time": datetime.now(timezone.utc)},
+                    {"name": "start", "time": datetime.now(UTC)},
+                    {"name": "end", "time": datetime.now(UTC)},
                 ],
                 extra={},
                 serialized={"name": "tool"},
@@ -329,11 +330,11 @@ def test_tracer_nested_run() -> None:
                         name="llm",
                         parent_run_id=str(tool_uuid),
                         error=None,
-                        start_time=datetime.now(timezone.utc),
-                        end_time=datetime.now(timezone.utc),
+                        start_time=datetime.now(UTC),
+                        end_time=datetime.now(UTC),
                         events=[
-                            {"name": "start", "time": datetime.now(timezone.utc)},
-                            {"name": "end", "time": datetime.now(timezone.utc)},
+                            {"name": "start", "time": datetime.now(UTC)},
+                            {"name": "end", "time": datetime.now(UTC)},
                         ],
                         extra={},
                         serialized=SERIALIZED,
@@ -350,11 +351,11 @@ def test_tracer_nested_run() -> None:
                 name="llm",
                 parent_run_id=str(chain_uuid),
                 error=None,
-                start_time=datetime.now(timezone.utc),
-                end_time=datetime.now(timezone.utc),
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC),
                 events=[
-                    {"name": "start", "time": datetime.now(timezone.utc)},
-                    {"name": "end", "time": datetime.now(timezone.utc)},
+                    {"name": "start", "time": datetime.now(UTC)},
+                    {"name": "end", "time": datetime.now(UTC)},
                 ],
                 extra={},
                 serialized=SERIALIZED,
@@ -379,11 +380,11 @@ def test_tracer_llm_run_on_error() -> None:
     compare_run = Run(
         id=str(uuid),
         name="llm",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "error", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "error", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized=SERIALIZED,
@@ -411,11 +412,11 @@ def test_tracer_llm_run_on_error_callback() -> None:
     compare_run = Run(
         id=str(uuid),
         name="llm",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "error", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "error", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized=SERIALIZED,
@@ -430,6 +431,7 @@ def test_tracer_llm_run_on_error_callback() -> None:
     class FakeTracerWithLlmErrorCallback(FakeTracer):
         error_run = None
 
+        @override
         def _on_llm_error(self, run: Run) -> None:
             self.error_run = run
 
@@ -448,11 +450,11 @@ def test_tracer_chain_run_on_error() -> None:
     compare_run = Run(
         id=str(uuid),
         name="chain",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "error", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "error", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized={"name": "chain"},
@@ -479,11 +481,11 @@ def test_tracer_tool_run_on_error() -> None:
     compare_run = Run(
         id=str(uuid),
         name="tool",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "error", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "error", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized={"name": "tool"},
@@ -550,11 +552,11 @@ def test_tracer_nested_runs_on_error() -> None:
     compare_run = Run(
         id=str(chain_uuid),
         name="chain",
-        start_time=datetime.now(timezone.utc),
-        end_time=datetime.now(timezone.utc),
+        start_time=datetime.now(UTC),
+        end_time=datetime.now(UTC),
         events=[
-            {"name": "start", "time": datetime.now(timezone.utc)},
-            {"name": "error", "time": datetime.now(timezone.utc)},
+            {"name": "start", "time": datetime.now(UTC)},
+            {"name": "error", "time": datetime.now(UTC)},
         ],
         extra={},
         serialized={"name": "chain"},
@@ -569,11 +571,11 @@ def test_tracer_nested_runs_on_error() -> None:
                 id=str(llm_uuid1),
                 name="llm",
                 parent_run_id=str(chain_uuid),
-                start_time=datetime.now(timezone.utc),
-                end_time=datetime.now(timezone.utc),
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC),
                 events=[
-                    {"name": "start", "time": datetime.now(timezone.utc)},
-                    {"name": "end", "time": datetime.now(timezone.utc)},
+                    {"name": "start", "time": datetime.now(UTC)},
+                    {"name": "end", "time": datetime.now(UTC)},
                 ],
                 extra={},
                 serialized=SERIALIZED,
@@ -588,11 +590,11 @@ def test_tracer_nested_runs_on_error() -> None:
                 id=str(llm_uuid2),
                 name="llm",
                 parent_run_id=str(chain_uuid),
-                start_time=datetime.now(timezone.utc),
-                end_time=datetime.now(timezone.utc),
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC),
                 events=[
-                    {"name": "start", "time": datetime.now(timezone.utc)},
-                    {"name": "end", "time": datetime.now(timezone.utc)},
+                    {"name": "start", "time": datetime.now(UTC)},
+                    {"name": "end", "time": datetime.now(UTC)},
                 ],
                 extra={},
                 serialized=SERIALIZED,
@@ -607,11 +609,11 @@ def test_tracer_nested_runs_on_error() -> None:
                 id=str(tool_uuid),
                 name="tool",
                 parent_run_id=str(chain_uuid),
-                start_time=datetime.now(timezone.utc),
-                end_time=datetime.now(timezone.utc),
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC),
                 events=[
-                    {"name": "start", "time": datetime.now(timezone.utc)},
-                    {"name": "error", "time": datetime.now(timezone.utc)},
+                    {"name": "start", "time": datetime.now(UTC)},
+                    {"name": "error", "time": datetime.now(UTC)},
                 ],
                 extra={},
                 serialized={"name": "tool"},
@@ -625,11 +627,11 @@ def test_tracer_nested_runs_on_error() -> None:
                         id=str(llm_uuid3),
                         name="llm",
                         parent_run_id=str(tool_uuid),
-                        start_time=datetime.now(timezone.utc),
-                        end_time=datetime.now(timezone.utc),
+                        start_time=datetime.now(UTC),
+                        end_time=datetime.now(UTC),
                         events=[
-                            {"name": "start", "time": datetime.now(timezone.utc)},
-                            {"name": "error", "time": datetime.now(timezone.utc)},
+                            {"name": "start", "time": datetime.now(UTC)},
+                            {"name": "error", "time": datetime.now(UTC)},
                         ],
                         extra={},
                         serialized=SERIALIZED,

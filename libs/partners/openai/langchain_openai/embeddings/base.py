@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import warnings
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 
 import openai
 import tiktoken
@@ -13,7 +13,6 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.runnables.config import run_in_executor
 from langchain_core.utils import from_env, get_pydantic_field_names, secret_from_env
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
-from typing_extensions import Self
 
 from langchain_openai.chat_models._client_utils import _resolve_sync_and_async_api_keys
 
@@ -212,7 +211,11 @@ class OpenAIEmbeddings(BaseModel, Embeddings):
     """Base URL path for API requests, leave blank if not using a proxy or
     service emulator.
 
-    Automatically inferred from env var `OPENAI_API_BASE` if not provided.
+    Resolution order (first match wins):
+
+    1. Explicit `base_url` (or `openai_api_base`) kwarg.
+    2. Env var `OPENAI_API_BASE` (read by LangChain at init).
+    3. Env var `OPENAI_BASE_URL` (read by the underlying `openai` SDK client).
     """
 
     # to support Azure OpenAI Service custom endpoints
@@ -229,7 +232,7 @@ class OpenAIEmbeddings(BaseModel, Embeddings):
     """The maximum number of tokens to embed at once."""
 
     openai_api_key: (
-        SecretStr | None | Callable[[], str] | Callable[[], Awaitable[str]]
+        SecretStr | Callable[[], str] | Callable[[], Awaitable[str]] | None
     ) = Field(
         alias="api_key", default_factory=secret_from_env("OPENAI_API_KEY", default=None)
     )
@@ -417,11 +420,12 @@ class OpenAIEmbeddings(BaseModel, Embeddings):
             else:
                 if self.openai_proxy and not self.http_client:
                     try:
-                        import httpx
+                        from langchain_openai._compat import httpx
                     except ImportError as e:
                         msg = (
-                            "Could not import httpx python package. "
-                            "Please install it with `pip install httpx`."
+                            "Could not import the httpx package used by the "
+                            "OpenAI SDK. It is normally installed alongside "
+                            "`openai`; reinstall with `pip install openai`."
                         )
                         raise ImportError(msg) from e
                     self.http_client = httpx.Client(proxy=self.openai_proxy)
@@ -433,11 +437,12 @@ class OpenAIEmbeddings(BaseModel, Embeddings):
         if not self.async_client:
             if self.openai_proxy and not self.http_async_client:
                 try:
-                    import httpx
+                    from langchain_openai._compat import httpx
                 except ImportError as e:
                     msg = (
-                        "Could not import httpx python package. "
-                        "Please install it with `pip install httpx`."
+                        "Could not import the httpx package used by the "
+                        "OpenAI SDK. It is normally installed alongside "
+                        "`openai`; reinstall with `pip install openai`."
                     )
                     raise ImportError(msg) from e
                 self.http_async_client = httpx.AsyncClient(proxy=self.openai_proxy)

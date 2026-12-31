@@ -11,15 +11,17 @@ from typing import (
     Any,
     Generic,
     Literal,
+    Self,
     TypeVar,
     Union,
+    cast,
     get_args,
     get_origin,
 )
 
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, TypeAdapter
-from typing_extensions import Self, is_typeddict
+from typing_extensions import is_typeddict
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -76,7 +78,7 @@ class StructuredOutputValidationError(StructuredOutputError):
 
 def _parse_with_schema(
     schema: type[SchemaT] | dict[str, Any], schema_kind: SchemaKind, data: dict[str, Any]
-) -> Any:
+) -> SchemaT | dict[str, Any]:
     """Parse data using for any supported schema type.
 
     Args:
@@ -92,9 +94,10 @@ def _parse_with_schema(
         ValueError: If parsing fails
     """
     if schema_kind == "json_schema":
+        # Raw JSON schema has no corresponding Python type to instantiate.
         return data
     try:
-        adapter: TypeAdapter[SchemaT] = TypeAdapter(schema)
+        adapter = TypeAdapter[SchemaT](cast("type[SchemaT]", schema))
         return adapter.validate_python(data)
     except Exception as e:
         schema_name = getattr(schema, "__name__", str(schema))
@@ -218,6 +221,15 @@ class ToolStrategy(Generic[SchemaT]):
         message
     - `Callable[[Exception], str]`: Custom function that returns error message
     - `False`: No retry, let exceptions propagate
+
+    !!! warning "Raw JSON schema dicts are not validated"
+        When `schema` is a raw JSON schema `dict` (as opposed to a Pydantic model,
+        `dataclass`, or `TypedDict`), the model's tool-call arguments are returned
+        **as-is without validation** against the schema.
+
+        As a result, `handle_errors` is effectively inert for dict schemas. To get
+        validation and automatic retries, express the schema as a Pydantic model,
+        `dataclass`, or `TypedDict` instead.
     """
 
     def __init__(
@@ -344,7 +356,7 @@ class OutputToolBinding(Generic[SchemaT]):
             ),
         )
 
-    def parse(self, tool_args: dict[str, Any]) -> SchemaT:
+    def parse(self, tool_args: dict[str, Any]) -> SchemaT | dict[str, Any]:
         """Parse tool arguments according to the schema.
 
         Args:
@@ -391,7 +403,7 @@ class ProviderStrategyBinding(Generic[SchemaT]):
             schema_kind=schema_spec.schema_kind,
         )
 
-    def parse(self, response: AIMessage) -> SchemaT:
+    def parse(self, response: AIMessage) -> SchemaT | dict[str, Any]:
         """Parse `AIMessage` content according to the schema.
 
         Args:
@@ -409,15 +421,41 @@ class ProviderStrategyBinding(Generic[SchemaT]):
         try:
             data = json.loads(raw_text)
         except Exception as e:
-            schema_name = getattr(self.schema, "__name__", "response_format")
-            msg = (
-                f"Native structured output expected valid JSON for {schema_name}, "
-                f"but parsing failed: {e}."
-            )
-            raise ValueError(msg) from e
+            # Some models (e.g. Claude Opus 5.6 and Sonnet 5.6 with server tools)
+            # write text or stale JSON in earlier text blocks, so the structured
+            # output is the last text block on its own.
+            last_text = self._extract_last_text_block(response)
+            if last_text is None or last_text == raw_text:
+                raise self._json_error(e) from e
+            try:
+                data = json.loads(last_text)
+            except Exception:
+                raise self._json_error(e) from e
 
         # Parse according to schema
         return _parse_with_schema(self.schema, self.schema_kind, data)
+
+    def _json_error(self, error: Exception) -> ValueError:
+        schema_name = getattr(self.schema, "__name__", "response_format")
+        msg = (
+            f"Native structured output expected valid JSON for {schema_name}, "
+            f"but parsing failed: {error}."
+        )
+        return ValueError(msg)
+
+    @staticmethod
+    def _extract_last_text_block(message: AIMessage) -> str | None:
+        """Return the text of the last non-empty `text` content block, if any."""
+        if isinstance(message.content, str):
+            return None
+        for block in reversed(message.content):
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "text"
+                and str(block.get("text", "")).strip()
+            ):
+                return str(block["text"])
+        return None
 
     @staticmethod
     def _extract_text_content_from_message(message: AIMessage) -> str:

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired
 
 from langchain_core.messages import AIMessage
 from langgraph.channels.untracked_value import UntrackedValue
-from typing_extensions import NotRequired, override
+from typing_extensions import override
 
 from langchain.agents.middleware.types import (
     AgentMiddleware,
@@ -114,7 +114,7 @@ class ModelCallLimitMiddleware(
         # Create middleware with limits
         call_tracker = ModelCallLimitMiddleware(thread_limit=10, run_limit=5, exit_behavior="end")
 
-        agent = create_agent("openai:gpt-4o", middleware=[call_tracker])
+        agent = create_agent("openai:gpt-5.5", middleware=[call_tracker])
 
         # Agent will automatically jump to end when limits are exceeded
         result = await agent.invoke({"messages": [HumanMessage("Help me with a task")]})

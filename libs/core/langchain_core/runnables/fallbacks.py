@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 from functools import wraps
 from typing import TYPE_CHECKING, Any, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 from typing_extensions import override
 
 from langchain_core.callbacks.manager import AsyncCallbackManager, CallbackManager
@@ -25,9 +25,9 @@ from langchain_core.runnables.utils import (
     ConfigurableFieldSpec,
     Input,
     Output,
-    coro_with_context,
     get_unique_config_specs,
 )
+from langchain_core.utils.pydantic import TypeBaseModel
 
 if TYPE_CHECKING:
     from langchain_core.callbacks.manager import AsyncCallbackManagerForChainRun
@@ -51,10 +51,10 @@ class RunnableWithFallbacks(RunnableSerializable[Input, Output]):
 
     Example:
         ```python
-        from langchain_core.chat_models.openai import ChatOpenAI
-        from langchain_core.chat_models.anthropic import ChatAnthropic
+        from langchain_anthropic import ChatAnthropic
+        from langchain_openai import ChatOpenAI
 
-        model = ChatAnthropic(model="claude-sonnet-4-6").with_fallbacks(
+        model = ChatAnthropic(model="claude-sonnet-5").with_fallbacks(
             [ChatOpenAI(model="gpt-5.4-mini")]
         )
         # Will usually use ChatAnthropic, but fallback to ChatOpenAI
@@ -118,13 +118,11 @@ class RunnableWithFallbacks(RunnableSerializable[Input, Output]):
         return self.runnable.OutputType
 
     @override
-    def get_input_schema(self, config: RunnableConfig | None = None) -> type[BaseModel]:
+    def get_input_schema(self, config: RunnableConfig | None = None) -> TypeBaseModel:
         return self.runnable.get_input_schema(config)
 
     @override
-    def get_output_schema(
-        self, config: RunnableConfig | None = None
-    ) -> type[BaseModel]:
+    def get_output_schema(self, config: RunnableConfig | None = None) -> TypeBaseModel:
         return self.runnable.get_output_schema(config)
 
     @property
@@ -245,7 +243,7 @@ class RunnableWithFallbacks(RunnableSerializable[Input, Output]):
                 child_config = patch_config(config, callbacks=run_manager.get_child())
                 with set_config_context(child_config) as context:
                     coro = context.run(runnable.ainvoke, input, config, **kwargs)
-                    output = await coro_with_context(coro, context)
+                    output = await asyncio.create_task(coro, context=context)
             except self.exceptions_to_handle as e:
                 if first_error is None:
                     first_error = e
@@ -562,7 +560,10 @@ class RunnableWithFallbacks(RunnableSerializable[Input, Output]):
                         child_config,
                         **kwargs,
                     )
-                    chunk = await coro_with_context(anext(stream), context)
+                    chunk: Output = await asyncio.create_task(
+                        anext(stream),  # type: ignore[arg-type]
+                        context=context,
+                    )
             except self.exceptions_to_handle as e:
                 first_error = e if first_error is None else first_error
                 last_error = e
@@ -605,16 +606,16 @@ class RunnableWithFallbacks(RunnableSerializable[Input, Output]):
             from langchain_openai import ChatOpenAI
             from langchain_anthropic import ChatAnthropic
 
-            gpt_4o = ChatOpenAI(model="gpt-4o")
-            claude_3_sonnet = ChatAnthropic(model="claude-sonnet-4-5-20250929")
-            model = gpt_4o.with_fallbacks([claude_3_sonnet])
+            gpt_55 = ChatOpenAI(model="gpt-5.5")
+            claude_3_sonnet = ChatAnthropic(model="claude-sonnet-5")
+            model = gpt_55.with_fallbacks([claude_3_sonnet])
 
             model.model_name
-            # -> "gpt-4o"
+            # -> "gpt-5.5"
 
             # .bind_tools() is called on both ChatOpenAI and ChatAnthropic
             # Equivalent to:
-            # gpt_4o.bind_tools([...]).with_fallbacks([claude_3_sonnet.bind_tools([...])])
+            # gpt_55.bind_tools([...]).with_fallbacks([claude_3_sonnet.bind_tools([...])])
             model.bind_tools([...])
             # -> RunnableWithFallbacks(
                 runnable=RunnableBinding(bound=ChatOpenAI(...), kwargs={"tools": [...]}),
