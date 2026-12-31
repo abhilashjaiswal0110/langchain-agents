@@ -73,7 +73,7 @@ class TestOpenAIStandard(ChatModelIntegrationTests):
         return _invoke(llm, input_, stream)
 
     def invoke_with_reasoning_output(self, *, stream: bool = False) -> AIMessage:
-        llm = ChatOpenAI(model="gpt-5-nano", reasoning_effort="medium")
+        llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="medium")
         input_ = (
             "explain  the relationship between the 2008/9 economic crisis and the "
             "startup ecosystem in the early 2010s"
@@ -104,7 +104,7 @@ def test_audio_model() -> None:
         @property
         def chat_model_params(self) -> dict:
             return {
-                "model": "gpt-4o-audio-preview",
+                "model": "gpt-audio",
                 "temperature": 0,
                 "model_kwargs": {
                     "modalities": ["text", "audio"],

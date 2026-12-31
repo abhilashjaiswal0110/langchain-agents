@@ -44,10 +44,12 @@ class ListOutputParser(BaseTransformOutputParser[list[str]]):
     """Parse the output of a model to a list."""
 
     @property
+    @override
     def _type(self) -> str:
         return "list"
 
     @abstractmethod
+    @override
     def parse(self, text: str) -> list[str]:
         """Parse the output of an LLM call.
 
@@ -58,7 +60,7 @@ class ListOutputParser(BaseTransformOutputParser[list[str]]):
             A list of strings.
         """
 
-    def parse_iter(self, text: str) -> Iterator[re.Match]:
+    def parse_iter(self, text: str) -> Iterator[re.Match[str]]:
         """Parse the output of an LLM call.
 
         Args:
@@ -140,11 +142,13 @@ class CommaSeparatedListOutputParser(ListOutputParser):
     """Parse the output of a model to a comma-separated list."""
 
     @classmethod
+    @override
     def is_lc_serializable(cls) -> bool:
         """Return `True` as this class is serializable."""
         return True
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 
@@ -181,6 +185,7 @@ class CommaSeparatedListOutputParser(ListOutputParser):
             return [part.strip() for part in text.split(",")]
 
     @property
+    @override
     def _type(self) -> str:
         return "comma-separated-list"
 
@@ -198,6 +203,7 @@ class NumberedListOutputParser(ListOutputParser):
             "For example: \n\n1. foo\n\n2. bar\n\n3. baz"
         )
 
+    @override
     def parse(self, text: str) -> list[str]:
         """Parse the output of an LLM call.
 
@@ -210,10 +216,11 @@ class NumberedListOutputParser(ListOutputParser):
         return re.findall(self.pattern, text)
 
     @override
-    def parse_iter(self, text: str) -> Iterator[re.Match]:
+    def parse_iter(self, text: str) -> Iterator[re.Match[str]]:
         return re.finditer(self.pattern, text)
 
     @property
+    @override
     def _type(self) -> str:
         return "numbered-list"
 
@@ -229,6 +236,7 @@ class MarkdownListOutputParser(ListOutputParser):
         """Return the format instructions for the Markdown list output."""
         return "Your response should be a markdown list, eg: `- foo\n- bar\n- baz`"
 
+    @override
     def parse(self, text: str) -> list[str]:
         """Parse the output of an LLM call.
 
@@ -241,9 +249,10 @@ class MarkdownListOutputParser(ListOutputParser):
         return re.findall(self.pattern, text, re.MULTILINE)
 
     @override
-    def parse_iter(self, text: str) -> Iterator[re.Match]:
+    def parse_iter(self, text: str) -> Iterator[re.Match[str]]:
         return re.finditer(self.pattern, text, re.MULTILINE)
 
     @property
+    @override
     def _type(self) -> str:
         return "markdown-list"

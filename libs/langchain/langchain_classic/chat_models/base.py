@@ -153,8 +153,8 @@ def init_chat_model(
             as a prefix on `model`.
 
             Equivalent to the prefix form — e.g.,
-            `model='claude-sonnet-4-5', model_provider='anthropic'` behaves
-            the same as `model='anthropic:claude-sonnet-4-5'`.
+            `model='claude-sonnet-5-5', model_provider='anthropic'` behaves
+            the same as `model='anthropic:claude-sonnet-5-5'`.
 
             Prefer the prefix form on `model` for most usage. Reach for this
             kwarg when:
@@ -1023,7 +1023,7 @@ class _ConfigurableModel(Runnable[LanguageModelInput, Any]):
             yield x
 
     @override
-    async def astream_events(
+    async def astream_events(  # type: ignore[override]
         self,
         input: Any,
         config: RunnableConfig | None = None,

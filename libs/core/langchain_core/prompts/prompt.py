@@ -88,7 +88,7 @@ class PromptTemplate(StringPromptTemplate):
 
     @model_validator(mode="before")
     @classmethod
-    def pre_init_validation(cls, values: dict) -> Any:
+    def pre_init_validation(cls, values: dict[str, Any]) -> Any:
         """Check that template and input variables are consistent."""
         if values.get("template") is None:
             # Will let pydantic fail with a ValidationError if template
@@ -184,10 +184,12 @@ class PromptTemplate(StringPromptTemplate):
         raise NotImplementedError(msg)
 
     @property
+    @override
     def _prompt_type(self) -> str:
         """Return the prompt type key."""
         return "prompt"
 
+    @override
     def format(self, **kwargs: Any) -> str:
         """Format the prompt with the inputs.
 

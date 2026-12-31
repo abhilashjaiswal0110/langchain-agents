@@ -5,13 +5,15 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import override
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from typing import Self
     from uuid import UUID
 
     from langchain_protocol.protocol import MessagesData
     from tenacity import RetryCallState
-    from typing_extensions import Self
 
     from langchain_core.agents import AgentAction, AgentFinish
     from langchain_core.documents import Document
@@ -64,7 +66,7 @@ class LLMManagerMixin:
 
     def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         run_id: UUID,
@@ -79,7 +81,7 @@ class LLMManagerMixin:
         For both chat models and non-chat models (legacy text completion LLMs).
 
         Args:
-            token: The new token.
+            token: The new token, or a list of content blocks.
             chunk: The new generated chunk, containing content and other information.
             run_id: The ID of the current run.
             parent_run_id: The ID of the parent run.
@@ -134,7 +136,10 @@ class LLMManagerMixin:
         tags: list[str] | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Run on each protocol event produced by `stream_v2` / `astream_v2`.
+        """Run on each protocol event from `stream_events(version="v3")`.
+
+        Also fires for the async equivalent
+        (`astream_events(version="v3")`).
 
         Fires once per `MessagesData` event — `message-start`, per-block
         `content-block-start` / `content-block-delta` /
@@ -545,6 +550,7 @@ class BaseCallbackHandler(
 class AsyncCallbackHandler(BaseCallbackHandler):
     """Base async callback handler."""
 
+    @override
     async def on_llm_start(
         self,
         serialized: dict[str, Any],
@@ -574,6 +580,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_chat_model_start(
         self,
         serialized: dict[str, Any],
@@ -626,9 +633,10 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         msg = f"{self.__class__.__name__} does not implement `on_chat_model_start`"
         raise NotImplementedError(msg)
 
+    @override
     async def on_llm_new_token(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         *,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         run_id: UUID,
@@ -641,7 +649,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         For both chat models and non-chat models (legacy text completion LLMs).
 
         Args:
-            token: The new token.
+            token: The new token, or a list of content blocks.
             chunk: The new generated chunk, containing content and other information.
             run_id: The ID of the current run.
             parent_run_id: The ID of the parent run.
@@ -649,6 +657,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_llm_end(
         self,
         response: LLMResult,
@@ -668,6 +677,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_llm_error(
         self,
         error: BaseException,
@@ -690,6 +700,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
                     the error occurred.
         """
 
+    @override
     async def on_stream_event(
         self,
         event: MessagesData,
@@ -699,7 +710,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
         tags: list[str] | None = None,
         **kwargs: Any,
     ) -> None:
-        """Run on each protocol event produced by `astream_v2`.
+        """Run on each protocol event produced by `astream_events(version="v3")`.
 
         See :meth:`LLMManagerMixin.on_stream_event` for the full contract.
         Fires once per `MessagesData` event at event granularity, uniformly
@@ -715,6 +726,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_chain_start(
         self,
         serialized: dict[str, Any],
@@ -738,6 +750,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_chain_end(
         self,
         outputs: dict[str, Any],
@@ -757,6 +770,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_chain_error(
         self,
         error: BaseException,
@@ -776,6 +790,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_tool_start(
         self,
         serialized: dict[str, Any],
@@ -801,6 +816,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_tool_end(
         self,
         output: Any,
@@ -820,6 +836,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_tool_error(
         self,
         error: BaseException,
@@ -839,6 +856,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_text(
         self,
         text: str,
@@ -858,6 +876,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retry(
         self,
         retry_state: RetryCallState,
@@ -875,6 +894,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_agent_action(
         self,
         action: AgentAction,
@@ -894,6 +914,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_agent_finish(
         self,
         finish: AgentFinish,
@@ -913,6 +934,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retriever_start(
         self,
         serialized: dict[str, Any],
@@ -936,6 +958,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retriever_end(
         self,
         documents: Sequence[Document],
@@ -955,6 +978,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_retriever_error(
         self,
         error: BaseException,
@@ -974,6 +998,7 @@ class AsyncCallbackHandler(BaseCallbackHandler):
             **kwargs: Additional keyword arguments.
         """
 
+    @override
     async def on_custom_event(
         self,
         name: str,
@@ -1202,9 +1227,15 @@ class BaseCallbackManager(CallbackManagerMixin):
             metadata: The metadata to add.
             inherit: Whether to inherit the metadata.
         """
-        self.metadata.update(metadata)
+        from langchain_core.runnables.config import (  # noqa: PLC0415
+            _merge_metadata_dicts,
+        )
+
+        self.metadata = _merge_metadata_dicts(self.metadata, metadata)
         if inherit:
-            self.inheritable_metadata.update(metadata)
+            self.inheritable_metadata = _merge_metadata_dicts(
+                self.inheritable_metadata, metadata
+            )
 
     def remove_metadata(self, keys: list[str]) -> None:
         """Remove metadata from the callback manager.

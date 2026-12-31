@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from typing_extensions import override
+
 from langchain_core.load import Serializable
 from langchain_core.utils._merge import merge_dicts
 
@@ -38,11 +40,13 @@ class Generation(Serializable):
     """
 
     @classmethod
+    @override
     def is_lc_serializable(cls) -> bool:
         """Return `True` as this class is serializable."""
         return True
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 
@@ -76,5 +80,5 @@ class GenerationChunk(Generation):
                 text=self.text + other.text,
                 generation_info=generation_info or None,
             )
-        msg = f"unsupported operand type(s) for +: '{type(self)}' and '{type(other)}'"
+        msg = f"unsupported operand type(s) for +: '{type(self)}' and '{type(other)}'"  # type: ignore[unreachable]
         raise TypeError(msg)

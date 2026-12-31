@@ -1,9 +1,9 @@
-import sys
 import uuid
 from typing import Any
 from uuid import UUID
 
 import pytest
+from typing_extensions import override
 
 from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
 from langchain_core.callbacks.manager import (
@@ -18,6 +18,7 @@ class AsyncCustomCallbackHandler(AsyncCallbackHandler):
     def __init__(self) -> None:
         self.events: list[Any] = []
 
+    @override
     async def on_custom_event(
         self,
         name: str,
@@ -60,10 +61,6 @@ async def test_async_custom_event_root_dispatch() -> None:
         await adispatch_custom_event("event1", {"x": 1})
 
 
-IS_GTE_3_11 = sys.version_info >= (3, 11)
-
-
-@pytest.mark.skipif(not IS_GTE_3_11, reason="Requires Python >=3.11")
 async def test_async_custom_event_implicit_config() -> None:
     """Test dispatch without passing config explicitly."""
     callback = AsyncCustomCallbackHandler()
@@ -118,6 +115,7 @@ def test_sync_callback_manager() -> None:
         def __init__(self) -> None:
             self.events: list[Any] = []
 
+        @override
         def on_custom_event(
             self,
             name: str,

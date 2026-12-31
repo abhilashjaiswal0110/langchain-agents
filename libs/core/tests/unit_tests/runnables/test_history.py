@@ -26,6 +26,14 @@ from langchain_core.tracers.root_listeners import (
 )
 from tests.unit_tests.pydantic_utils import _schema
 
+# This module is the compatibility test suite for `RunnableWithMessageHistory`,
+# so constructing that deprecated class is the behavior under test.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:RunnableWithMessageHistory is deprecated. Use LangGraph's built-in "
+    "persistence instead.:"
+    "langchain_core._api.deprecation.LangChainDeprecationWarning"
+)
+
 
 def test_interfaces() -> None:
     history = InMemoryChatMessageHistory()
@@ -295,6 +303,7 @@ class LengthChatModel(BaseChatModel):
         )
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "length-fake-chat-model"
 
@@ -799,6 +808,7 @@ def test_ignore_session_id() -> None:
 
 
 class _RunnableLambdaWithRaiseError(RunnableLambda[Input, Output]):
+    @override
     def with_listeners(
         self,
         *,
@@ -829,6 +839,7 @@ class _RunnableLambdaWithRaiseError(RunnableLambda[Input, Output]):
             config_factories=[create_tracer],
         )
 
+    @override
     def with_alisteners(
         self,
         *,

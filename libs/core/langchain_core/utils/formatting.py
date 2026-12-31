@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from string import Formatter
 from typing import Any
 
+from typing_extensions import override
+
 
 class StrictFormatter(Formatter):
     """A string formatter that enforces keyword-only argument substitution.
@@ -20,8 +22,9 @@ class StrictFormatter(Formatter):
         >>> fmt.format("Hello, {}!", "World")  # Raises ValueError
     """
 
+    @override
     def vformat(
-        self, format_string: str, args: Sequence, kwargs: Mapping[str, Any]
+        self, format_string: str, args: Sequence[Any], kwargs: Mapping[str, Any]
     ) -> str:
         """Format a string using only keyword arguments.
 

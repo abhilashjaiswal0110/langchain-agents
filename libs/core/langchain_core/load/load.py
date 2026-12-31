@@ -54,6 +54,16 @@ The `allowed_objects` parameter controls which classes can be deserialized:
     classes outside the allowlist, but does not sandbox the allowed classes
     themselves or constrain their constructor kwargs.
 
+    For example, an untrusted manifest could deserialize a chat model whose
+    `base_url` (or `endpoint_url`) points at an attacker-controlled host. Any
+    request that model makes is then directed there — a Server-Side Request
+    Forgery (SSRF) vector. This is *expected behavior*: deserialization
+    faithfully reconstructs the configuration carried by the manifest, custom
+    endpoints included, and LangChain does not special-case or strip such
+    kwargs. The mitigation is to **only deserialize manifests you trust**,
+    and for untrusted input to restrict `allowed_objects` to `'messages'`
+    or an explicit list of classes that take no endpoint configuration.
+
 Import paths are also validated against trusted namespaces before any module is
 imported.
 
@@ -108,7 +118,7 @@ import importlib
 import json
 import os
 from collections.abc import Callable, Iterable
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from langchain_core._api import beta
 from langchain_core._api.deprecation import warn_deprecated
@@ -120,7 +130,6 @@ from langchain_core.load.mapping import (
     SERIALIZABLE_MAPPING,
 )
 from langchain_core.load.serializable import Serializable
-from langchain_core.load.validators import CLASS_INIT_VALIDATORS
 
 DEFAULT_NAMESPACES = [
     "langchain",
@@ -144,6 +153,9 @@ DISALLOW_LOAD_FROM_PATH = [
     "langchain_community",
     "langchain",
 ]
+
+_MAX_DEPTH = 200
+"""Maximum nesting depth of dicts and lists that `load()` will walk."""
 
 ALL_SERIALIZABLE_MAPPINGS = {
     **SERIALIZABLE_MAPPING,
@@ -312,7 +324,7 @@ def _compute_allowed_class_paths(
         if not isinstance(allowed_obj, type) or not issubclass(
             allowed_obj, Serializable
         ):
-            msg = "allowed_objects must contain Serializable subclasses."
+            msg = "allowed_objects must contain Serializable subclasses."  # type: ignore[unreachable]
             raise TypeError(msg)
 
         class_path = tuple(allowed_obj.lc_id())
@@ -431,9 +443,7 @@ class Reviver:
         # - Explicit list -> compute from those classes
         if allowed_objects in ("all", "core", "messages"):
             self.allowed_class_paths: set[tuple[str, ...]] | None = (
-                _get_default_allowed_class_paths(
-                    cast("Literal['all', 'core', 'messages']", allowed_objects)
-                ).copy()
+                _get_default_allowed_class_paths(allowed_objects).copy()
             )
             # Add paths from additional_import_mappings to the defaults
             if self.additional_import_mappings:
@@ -442,7 +452,7 @@ class Reviver:
                     self.allowed_class_paths.add(value)
         else:
             self.allowed_class_paths = _compute_allowed_class_paths(
-                cast("Iterable[AllowedObject]", allowed_objects), self.import_mappings
+                allowed_objects, self.import_mappings
             )
         self.ignore_unserializable_fields = ignore_unserializable_fields
         self.init_validator = init_validator
@@ -473,17 +483,6 @@ class Reviver:
                 return self.secrets_map[key]
             if self.secrets_from_env and key in os.environ and os.environ[key]:
                 return os.environ[key]
-            import warnings
-
-            warnings.warn(
-                f"Secret '{key}' referenced in the serialized payload was not "
-                "found in secrets_map and could not be resolved from the "
-                "environment. The field will be set to None, which will likely "
-                f"cause an error at first use. Provide it via "
-                f"secrets_map={{'{key}': <value>}}.",
-                UserWarning,
-                stacklevel=2,
-            )
             return None
 
         if (
@@ -492,15 +491,6 @@ class Reviver:
             and value.get("id") is not None
         ):
             if self.ignore_unserializable_fields:
-                import warnings
-
-                warnings.warn(
-                    f"Field {value.get('id')} could not be deserialized and "
-                    "was set to None. The serialized payload may be from a "
-                    "newer version of LangChain.",
-                    UserWarning,
-                    stacklevel=2,
-                )
                 return None
             msg = (
                 "Trying to load an object that doesn't implement "
@@ -562,12 +552,8 @@ class Reviver:
             # as json.loads will do that for us.
             kwargs = value.get("kwargs", {})
 
-            # Run class-specific validators before the general init_validator.
-            # These run before importing to fail fast on security violations.
-            if mapping_key in CLASS_INIT_VALIDATORS:
-                CLASS_INIT_VALIDATORS[mapping_key](mapping_key, kwargs)
-
-            # Also run general init_validator (e.g., jinja2 blocking)
+            # Run the init_validator (e.g., jinja2 blocking) before importing
+            # to fail fast on security violations.
             if self.init_validator is not None:
                 self.init_validator(mapping_key, kwargs)
 
@@ -580,7 +566,7 @@ class Reviver:
                 msg = f"Invalid namespace: {value}"
                 raise ValueError(msg)
 
-            return cls(**kwargs)
+            return cls(**cls._lc_load_kwargs(kwargs))
 
         return value
 
@@ -611,10 +597,13 @@ def loads(
 
         A serialized payload may carry constructor kwargs that affect runtime
         behavior (custom `base_url`, headers, model name, etc.), so it should be
-        treated as executable configuration rather than plain text. If the
-        source is untrusted, avoid calling `loads()` on it; if you must, pass
-        `allowed_objects='messages'` or an explicit list of message classes.
-        See the module-level threat model for details.
+        treated as executable configuration rather than plain text. For example,
+        deserializing a model whose `base_url` points at an attacker-controlled
+        host can result in Server-Side Request Forgery (SSRF); this is expected
+        behavior, since `loads()` faithfully reconstructs the configuration in
+        the manifest. If the source is untrusted, avoid calling `loads()` on it;
+        if you must, pass `allowed_objects='messages'` or an explicit list of
+        message classes. See the module-level threat model for details.
 
     Args:
         text: The string to load.
@@ -664,7 +653,8 @@ def loads(
         Revived LangChain objects.
 
     Raises:
-        ValueError: If an object's class path is not in the `allowed_objects` allowlist.
+        ValueError: If an object's class path is not in the `allowed_objects` allowlist,
+            or if the input is nested more than 200 levels deep.
     """
     if allowed_objects is None:
         warn_deprecated(
@@ -709,8 +699,7 @@ def load(
 ) -> Any:
     """Revive a LangChain class from a JSON object.
 
-    Use this if you already have a parsed JSON object, eg. from `json.load` or
-    `orjson.loads`.
+    Use this if you already have a parsed JSON object, e.g. from `json.loads`.
 
     Only classes in the allowlist can be instantiated. The default allowlist
     includes core LangChain types (messages, prompts, documents, etc.). See
@@ -720,10 +709,13 @@ def load(
 
         A serialized payload may carry constructor kwargs that affect runtime
         behavior (custom `base_url`, headers, model name, etc.), so it should be
-        treated as executable configuration rather than plain text. If the
-        source is untrusted, avoid calling `load()` on it; if you must, pass
-        `allowed_objects='messages'` or an explicit list of message classes.
-        See the module-level threat model for details.
+        treated as executable configuration rather than plain text. For example,
+        deserializing a model whose `base_url` points at an attacker-controlled
+        host can result in Server-Side Request Forgery (SSRF); this is expected
+        behavior, since `load()` faithfully reconstructs the configuration in
+        the manifest. If the source is untrusted, avoid calling `load()` on it;
+        if you must, pass `allowed_objects='messages'` or an explicit list of
+        message classes. See the module-level threat model for details.
 
     Args:
         obj: The object to load.
@@ -774,7 +766,8 @@ def load(
         Revived LangChain objects.
 
     Raises:
-        ValueError: If an object's class path is not in the `allowed_objects` allowlist.
+        ValueError: If an object's class path is not in the `allowed_objects` allowlist,
+            or if the input is nested more than 200 levels deep.
 
     Example:
         ```python
@@ -822,7 +815,10 @@ def load(
         init_validator=init_validator,
     )
 
-    def _load(obj: Any) -> Any:
+    def _load(obj: Any, depth: int = 0) -> Any:
+        if depth > _MAX_DEPTH:
+            msg = f"Cannot load object nested more than {_MAX_DEPTH} levels deep."
+            raise ValueError(msg)
         if isinstance(obj, dict):
             # Check for escaped dict FIRST (before recursing).
             # Escaped dicts are user data that should NOT be processed as LC objects.
@@ -830,10 +826,10 @@ def load(
                 return _unescape_value(obj)
 
             # Not escaped - recurse into children then apply reviver
-            loaded_obj = {k: _load(v) for k, v in obj.items()}
+            loaded_obj = {k: _load(v, depth + 1) for k, v in obj.items()}
             return reviver(loaded_obj)
         if isinstance(obj, list):
-            return [_load(o) for o in obj]
+            return [_load(o, depth + 1) for o in obj]
         return obj
 
     return _load(obj)

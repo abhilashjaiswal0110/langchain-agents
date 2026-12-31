@@ -1,10 +1,10 @@
 """Prompt template that contains few shot examples."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from pydantic import ConfigDict, model_validator
-from typing_extensions import Self
+from typing_extensions import override
 
 from langchain_core._api import deprecated
 from langchain_core.example_selectors import BaseExampleSelector
@@ -19,7 +19,7 @@ from langchain_core.prompts.string import (
 class FewShotPromptWithTemplates(StringPromptTemplate):
     """Prompt template that contains few shot examples."""
 
-    examples: list[dict] | None = None
+    examples: list[dict[str, Any]] | None = None
     """Examples to format into the prompt.
 
     Either this or `example_selector` should be provided.
@@ -53,6 +53,7 @@ class FewShotPromptWithTemplates(StringPromptTemplate):
     """Whether or not to try validating the template."""
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 
@@ -63,7 +64,7 @@ class FewShotPromptWithTemplates(StringPromptTemplate):
 
     @model_validator(mode="before")
     @classmethod
-    def check_examples_and_selector(cls, values: dict) -> Any:
+    def check_examples_and_selector(cls, values: dict[str, Any]) -> Any:
         """Check that one and only one of examples/example_selector are provided."""
         examples = values.get("examples")
         example_selector = values.get("example_selector")
@@ -106,20 +107,23 @@ class FewShotPromptWithTemplates(StringPromptTemplate):
         extra="forbid",
     )
 
-    def _get_examples(self, **kwargs: Any) -> list[dict]:
+    def _get_examples(self, **kwargs: Any) -> list[dict[str, Any]]:
         if self.examples is not None:
             return self.examples
         if self.example_selector is not None:
             return self.example_selector.select_examples(kwargs)
-        raise ValueError
+        msg = "One of 'examples' and 'example_selector' should be provided"
+        raise ValueError(msg)
 
-    async def _aget_examples(self, **kwargs: Any) -> list[dict]:
+    async def _aget_examples(self, **kwargs: Any) -> list[dict[str, Any]]:
         if self.examples is not None:
             return self.examples
         if self.example_selector is not None:
             return await self.example_selector.aselect_examples(kwargs)
-        raise ValueError
+        msg = "One of 'examples' and 'example_selector' should be provided"
+        raise ValueError(msg)
 
+    @override
     def format(self, **kwargs: Any) -> str:
         """Format the prompt with the inputs.
 
@@ -167,6 +171,7 @@ class FewShotPromptWithTemplates(StringPromptTemplate):
         # Format the template with the input variables.
         return DEFAULT_FORMATTER_MAPPING[self.template_format](template, **kwargs)
 
+    @override
     async def aformat(self, **kwargs: Any) -> str:
         """Async format the prompt with the inputs.
 
@@ -212,6 +217,7 @@ class FewShotPromptWithTemplates(StringPromptTemplate):
         return DEFAULT_FORMATTER_MAPPING[self.template_format](template, **kwargs)
 
     @property
+    @override
     def _prompt_type(self) -> str:
         """Return the prompt type key."""
         return "few_shot_with_templates"
@@ -222,6 +228,7 @@ class FewShotPromptWithTemplates(StringPromptTemplate):
         alternative="Use `dumpd`/`dumps` from `langchain_core.load` to serialize "
         "prompts and `load`/`loads` to deserialize them.",
     )
+    @override
     def save(self, file_path: Path | str) -> None:
         """Save the prompt to a file.
 

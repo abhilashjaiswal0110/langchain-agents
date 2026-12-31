@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
+from typing_extensions import override
 
 from langchain_core.outputs.chat_generation import ChatGeneration, ChatGenerationChunk
 from langchain_core.outputs.generation import Generation, GenerationChunk
@@ -37,7 +38,7 @@ class LLMResult(BaseModel):
     chat message.
     """
 
-    llm_output: dict | None = None
+    llm_output: dict[str, Any] | None = None
     """For arbitrary model provider-specific output.
 
     This dictionary is a free-form dictionary that can contain any information that the
@@ -93,6 +94,7 @@ class LLMResult(BaseModel):
                 )
         return llm_results
 
+    @override
     def __eq__(self, other: object) -> bool:
         """Check for `LLMResult` equality by ignoring any metadata related to runs.
 

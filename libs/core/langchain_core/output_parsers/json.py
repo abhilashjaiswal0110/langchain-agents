@@ -6,16 +6,17 @@ import json
 from json import JSONDecodeError
 from typing import Annotated, Any, TypeVar
 
-import jsonpatch  # type: ignore[import-untyped]
+import jsonpatch
 import pydantic
 from pydantic import SkipValidation
 from pydantic.v1 import BaseModel
 from typing_extensions import override
 
 from langchain_core.exceptions import OutputParserException
+from langchain_core.output_parsers._refusal import raise_if_refused
 from langchain_core.output_parsers.format_instructions import JSON_FORMAT_INSTRUCTIONS
 from langchain_core.output_parsers.transform import BaseCumulativeTransformOutputParser
-from langchain_core.outputs import Generation
+from langchain_core.outputs import ChatGeneration, Generation
 from langchain_core.utils.json import (
     parse_and_check_json_markdown,
     parse_json_markdown,
@@ -74,8 +75,11 @@ class JsonOutputParser(BaseCumulativeTransformOutputParser[Any]):
             The parsed JSON object.
 
         Raises:
+            ModelRefusalError: If the model refused to answer.
             OutputParserException: If the output is not valid JSON.
         """
+        if isinstance(result[0], ChatGeneration):
+            raise_if_refused(result[0].message)
         text = result[0].text
         text = text.strip()
         if partial:
@@ -90,6 +94,7 @@ class JsonOutputParser(BaseCumulativeTransformOutputParser[Any]):
                 msg = f"Invalid json output: {text}"
                 raise OutputParserException(msg, llm_output=text) from e
 
+    @override
     def parse(self, text: str) -> Any:
         """Parse the output of an LLM call to a JSON object.
 
@@ -101,6 +106,7 @@ class JsonOutputParser(BaseCumulativeTransformOutputParser[Any]):
         """
         return self.parse_result([Generation(text=text)])
 
+    @override
     def get_format_instructions(self) -> str:
         """Return the format instructions for the JSON output.
 
@@ -123,6 +129,7 @@ class JsonOutputParser(BaseCumulativeTransformOutputParser[Any]):
         return JSON_FORMAT_INSTRUCTIONS.format(schema=schema_str)
 
     @property
+    @override
     def _type(self) -> str:
         return "simple_json_output_parser"
 

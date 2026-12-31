@@ -32,6 +32,8 @@ import json
 from collections.abc import Sequence
 from typing import Any, Literal
 
+from typing_extensions import override
+
 from langchain_core.load.serializable import Serializable
 from langchain_core.messages import (
     AIMessage,
@@ -51,7 +53,7 @@ class AgentAction(Serializable):
     tool: str
     """The name of the `Tool` to execute."""
 
-    tool_input: str | dict
+    tool_input: str | dict[Any, Any]
     """The input to pass in to the `Tool`."""
 
     log: str
@@ -68,7 +70,9 @@ class AgentAction(Serializable):
     type: Literal["AgentAction"] = "AgentAction"
 
     # Override init to support instantiation by position for backward compat.
-    def __init__(self, tool: str, tool_input: str | dict, log: str, **kwargs: Any):
+    def __init__(
+        self, tool: str, tool_input: str | dict[Any, Any], log: str, **kwargs: Any
+    ):
         """Create an `AgentAction`.
 
         Args:
@@ -79,6 +83,7 @@ class AgentAction(Serializable):
         super().__init__(tool=tool, tool_input=tool_input, log=log, **kwargs)
 
     @classmethod
+    @override
     def is_lc_serializable(cls) -> bool:
         """`AgentAction` is serializable.
 
@@ -88,6 +93,7 @@ class AgentAction(Serializable):
         return True
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 
@@ -149,7 +155,7 @@ class AgentFinish(Serializable):
     Agents return an `AgentFinish` when they have reached a stopping condition.
     """
 
-    return_values: dict
+    return_values: dict[Any, Any]
     """Dictionary of return values."""
 
     log: str
@@ -164,16 +170,18 @@ class AgentFinish(Serializable):
     """
     type: Literal["AgentFinish"] = "AgentFinish"
 
-    def __init__(self, return_values: dict, log: str, **kwargs: Any):
+    def __init__(self, return_values: dict[Any, Any], log: str, **kwargs: Any):
         """Override init to support instantiation by position for backward compat."""
         super().__init__(return_values=return_values, log=log, **kwargs)
 
     @classmethod
+    @override
     def is_lc_serializable(cls) -> bool:
         """Return `True` as this class is serializable."""
         return True
 
     @classmethod
+    @override
     def get_lc_namespace(cls) -> list[str]:
         """Get the namespace of the LangChain object.
 

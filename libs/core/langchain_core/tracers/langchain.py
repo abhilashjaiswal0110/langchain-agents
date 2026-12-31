@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from langsmith import Client, get_tracing_context
+from langsmith import address as ls_address
 from langsmith import run_trees as rt
 from langsmith import utils as ls_utils
 from tenacity import (
@@ -22,18 +23,19 @@ from typing_extensions import override
 from langchain_core.env import get_runtime_environment
 from langchain_core.load import dumpd
 from langchain_core.messages.ai import UsageMetadata, add_usage
-from langchain_core.tracers._compat import run_construct, run_to_dict
 from langchain_core.tracers.base import BaseTracer
 from langchain_core.tracers.schemas import Run
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from langsmith.address import AgentAddress
+
     from langchain_core.messages import BaseMessage
     from langchain_core.outputs import ChatGenerationChunk, GenerationChunk
 
 logger = logging.getLogger(__name__)
-_LOGGED = set()
+_LOGGED: set[tuple[str, type[Exception]]] = set()
 _EXECUTOR: ThreadPoolExecutor | None = None
 
 OVERRIDABLE_LANGSMITH_INHERITABLE_METADATA_KEYS: frozenset[str] = frozenset(
@@ -51,6 +53,12 @@ Keep this list very small: every key here loses the default "first wins"
 protection and is always clobbered by the nearest enclosing tracer config.
 Only keys that are strictly for LangSmith tracing bookkeeping should be added.
 """
+
+
+# Key in `Run.extra` that is `False` when a run's inputs changed after the run was
+# posted, so they must be sent again when it ends. Shared with LangSmith, whose
+# `RunTree.set` and `RunTree.add_inputs` write the same key.
+_INPUTS_SENT_KEY = "inputs_is_truthy"
 
 
 def log_error_once(method: str, exception: Exception) -> None:
@@ -144,6 +152,7 @@ class LangChainTracer(BaseTracer):
         tags: list[str] | None = None,
         *,
         metadata: Mapping[str, str] | None = None,
+        address: AgentAddress | None = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the LangChain tracer.
@@ -152,7 +161,8 @@ class LangChainTracer(BaseTracer):
             example_id: The example ID.
             project_name: The project name.
 
-                Defaults to the tracer project.
+                Resolved together with `address` from LangSmith config and the
+                environment when no destination is supplied.
             client: The client.
 
                 Defaults to the global client.
@@ -162,13 +172,19 @@ class LangChainTracer(BaseTracer):
             metadata: Additional metadata to include if it isn't already in the run.
 
                 Defaults to None.
+            address: The agent address to send traces to instead of a project.
+
+                !!! warning "Beta"
+                    Agent addressing is in beta and must be enabled for the
+                    LangSmith workspace.
             **kwargs: Additional keyword arguments.
         """
         super().__init__(**kwargs)
         self.example_id = (
             UUID(example_id) if isinstance(example_id, str) else example_id
         )
-        self.project_name = project_name or ls_utils.get_tracer_project()
+        self.project_name = project_name
+        self.address = ls_address.ensure_agent(address) if address is not None else None
         self.client = client or get_client()
         self.tags = tags or []
         self.latest_run: Run | None = None
@@ -193,7 +209,7 @@ class LangChainTracer(BaseTracer):
             merged_metadata = dict(base_metadata)
             for key, value in metadata.items():
                 # For allowlisted LangSmith-only inheritable metadata keys
-                # (e.g. ``ls_agent_type``), nested callers are allowed to
+                # (e.g. `ls_agent_type`), nested callers are allowed to
                 # OVERRIDE the value inherited from an ancestor. For all
                 # other keys we keep the existing "first wins" behavior so
                 # that ancestor-provided tracing metadata is not accidentally
@@ -209,6 +225,7 @@ class LangChainTracer(BaseTracer):
         return self.__class__(
             example_id=self.example_id,
             project_name=self.project_name,
+            address=self.address,
             client=self.client,
             tags=merged_tags,
             metadata=merged_metadata,
@@ -217,9 +234,27 @@ class LangChainTracer(BaseTracer):
             _external_run_ids=self._external_run_ids,
         )
 
+    @override
+    def _get_run_kwargs(
+        self, parent_run_id: UUID | None, extra: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Forward explicit or inherited destinations to RunTree."""
+        parent = self.run_map.get(str(parent_run_id)) if parent_run_id else None
+        if parent is not None:
+            return {
+                "session_name": parent.session_name,
+                "address": parent.address,
+                "replicas": parent.replicas,
+                "extra": extra,
+            }
+        return {
+            "session_name": self.project_name,
+            "address": self.address,
+            "extra": extra,
+        }
+
+    @override
     def _start_trace(self, run: Run) -> None:
-        if self.project_name:
-            run.session_name = self.project_name
         if self.tags is not None:
             if run.tags:
                 run.tags = sorted(set(run.tags + self.tags))
@@ -232,6 +267,7 @@ class LangChainTracer(BaseTracer):
         if get_tracing_context().get("enabled") is False:
             run.extra["__disabled"] = True
 
+    @override
     def on_chat_model_start(
         self,
         serialized: dict[str, Any],
@@ -259,7 +295,7 @@ class LangChainTracer(BaseTracer):
         Returns:
             The run.
         """
-        start_time = datetime.now(timezone.utc)
+        start_time = datetime.now(UTC)
         if metadata:
             kwargs.update({"metadata": metadata})
         chat_model_run = Run(
@@ -267,7 +303,7 @@ class LangChainTracer(BaseTracer):
             parent_run_id=parent_run_id,
             serialized=serialized,
             inputs={"messages": [[dumpd(msg) for msg in batch] for batch in messages]},
-            extra=kwargs,
+            **self._get_run_kwargs(parent_run_id, kwargs),
             events=[{"name": "start", "time": start_time}],
             start_time=start_time,
             run_type="llm",
@@ -278,11 +314,12 @@ class LangChainTracer(BaseTracer):
         self._on_chat_model_start(chat_model_run)
         return chat_model_run
 
+    @override
     def _persist_run(self, run: Run) -> None:
         # We want to free up more memory by avoiding keeping a reference to the
         # whole nested run tree.
-        run_data = run_to_dict(run, exclude={"child_runs", "inputs", "outputs"})
-        self.latest_run = run_construct(
+        run_data = run.model_dump(exclude={"child_runs", "inputs", "outputs"})
+        self.latest_run = Run.model_construct(
             **run_data,
             inputs=run.inputs,
             outputs=run.outputs,
@@ -310,8 +347,11 @@ class LangChainTracer(BaseTracer):
             retry=retry_if_exception_type(ls_utils.LangSmithError),
         ):
             with attempt:
-                return self.client.get_run_url(
-                    run=self.latest_run, project_name=self.project_name
+                return cast(
+                    "str",
+                    self.client.get_run_url(
+                        run=self.latest_run, project_name=self.project_name
+                    ),
                 )
         msg = "Failed to get run URL."
         raise ValueError(msg)
@@ -344,12 +384,17 @@ class LangChainTracer(BaseTracer):
         if run.extra.get("__disabled"):
             return
         try:
-            run.patch(exclude_inputs=run.extra.get("inputs_is_truthy", False))
+            # Inputs were sent when the run was posted. Send them again only when
+            # they were replaced afterwards; otherwise follow LangSmith's default,
+            # which leaves them out of the update.
+            resend_inputs = run.extra.get(_INPUTS_SENT_KEY) is False
+            run.patch(exclude_inputs=False if resend_inputs else None)
         except Exception as e:
             # Errors are swallowed by the thread executor so we need to log them here
             log_error_once("patch", e)
             raise
 
+    @override
     def _on_llm_start(self, run: Run) -> None:
         """Persist an LLM run."""
         if run.parent_run_id is None:
@@ -359,7 +404,7 @@ class LangChainTracer(BaseTracer):
     @override
     def _llm_run_with_token_event(
         self,
-        token: str,
+        token: str | list[str | dict[str, Any]],
         run_id: UUID,
         chunk: GenerationChunk | ChatGenerationChunk | None = None,
         parent_run_id: UUID | None = None,
@@ -377,6 +422,7 @@ class LangChainTracer(BaseTracer):
             parent_run_id=parent_run_id,
         )
 
+    @override
     def _on_chat_model_start(self, run: Run) -> None:
         """Persist a chat model run.
 
@@ -389,6 +435,7 @@ class LangChainTracer(BaseTracer):
             run.reference_example_id = self.example_id
         self._persist_run_single(run)
 
+    @override
     def _on_llm_end(self, run: Run) -> None:
         """Process LLM/chat model run completion."""
         # Extract usage_metadata from outputs and store in extra.metadata
@@ -402,10 +449,36 @@ class LangChainTracer(BaseTracer):
                 run.extra["metadata"]["usage_metadata"] = usage_metadata
         self._update_run_single(run)
 
+    @override
     def _on_llm_error(self, run: Run) -> None:
         """Process the LLM Run upon error."""
         self._update_run_single(run)
 
+    @override
+    def _complete_chain_run(
+        self,
+        outputs: dict[str, Any],
+        run_id: UUID,
+        inputs: dict[str, Any] | None = None,
+    ) -> Run:
+        chain_run = super()._complete_chain_run(outputs, run_id, inputs)
+        if inputs is not None:
+            chain_run.extra[_INPUTS_SENT_KEY] = False
+        return chain_run
+
+    @override
+    def _errored_chain_run(
+        self,
+        error: BaseException,
+        inputs: dict[str, Any] | None,
+        run_id: UUID,
+    ) -> Run:
+        chain_run = super()._errored_chain_run(error, inputs, run_id)
+        if inputs is not None:
+            chain_run.extra[_INPUTS_SENT_KEY] = False
+        return chain_run
+
+    @override
     def _on_chain_start(self, run: Run) -> None:
         """Process the Chain Run upon start."""
         if run.parent_run_id is None:
@@ -415,6 +488,7 @@ class LangChainTracer(BaseTracer):
         if not run.extra.get("defers_inputs"):
             self._persist_run_single(run)
 
+    @override
     def _on_chain_end(self, run: Run) -> None:
         """Process the Chain Run."""
         # If inputs were deferred, persist (POST) the run now that inputs are realized.
@@ -424,6 +498,7 @@ class LangChainTracer(BaseTracer):
         else:
             self._update_run_single(run)
 
+    @override
     def _on_chain_error(self, run: Run) -> None:
         """Process the Chain Run upon error."""
         # If inputs were deferred, persist (POST) the run now that inputs are realized.
@@ -433,30 +508,36 @@ class LangChainTracer(BaseTracer):
         else:
             self._update_run_single(run)
 
+    @override
     def _on_tool_start(self, run: Run) -> None:
         """Process the Tool Run upon start."""
         if run.parent_run_id is None:
             run.reference_example_id = self.example_id
         self._persist_run_single(run)
 
+    @override
     def _on_tool_end(self, run: Run) -> None:
         """Process the Tool Run."""
         self._update_run_single(run)
 
+    @override
     def _on_tool_error(self, run: Run) -> None:
         """Process the Tool Run upon error."""
         self._update_run_single(run)
 
+    @override
     def _on_retriever_start(self, run: Run) -> None:
         """Process the Retriever Run upon start."""
         if run.parent_run_id is None:
             run.reference_example_id = self.example_id
         self._persist_run_single(run)
 
+    @override
     def _on_retriever_end(self, run: Run) -> None:
         """Process the Retriever Run."""
         self._update_run_single(run)
 
+    @override
     def _on_retriever_error(self, run: Run) -> None:
         """Process the Retriever Run upon error."""
         self._update_run_single(run)
@@ -473,14 +554,14 @@ def _patch_missing_metadata(self: LangChainTracer, run: Run) -> None:
     metadata = run.metadata
     patched = None
     for k, v in self.tracing_metadata.items():
-        # ``OVERRIDABLE_LANGSMITH_INHERITABLE_METADATA_KEYS`` are a small,
+        # `OVERRIDABLE_LANGSMITH_INHERITABLE_METADATA_KEYS` are a small,
         # LangSmith-only allowlist that bypasses the "first wins" merge
         # so a nested caller (e.g. a subagent) can override a parent-set value.
         if k not in metadata or k in OVERRIDABLE_LANGSMITH_INHERITABLE_METADATA_KEYS:
             # Skip the copy when the value already matches (avoids cloning
             # the shared dict in the common "already set" case). Use a
-            # ``k in metadata`` guard so a legitimate missing key whose
-            # tracer value happens to be ``None`` is still patched in.
+            # `k in metadata` guard so a legitimate missing key whose
+            # tracer value happens to be `None` is still patched in.
             if k in metadata and metadata[k] == v:
                 continue
             if patched is None:

@@ -25,10 +25,12 @@ class InMemoryCache(BaseCache):
         """Initialize with empty cache."""
         self._cache: dict[tuple[str, str], RETURN_VAL_TYPE] = {}
 
+    @override
     def lookup(self, prompt: str, llm_string: str) -> RETURN_VAL_TYPE | None:
         """Look up based on `prompt` and `llm_string`."""
         return self._cache.get((prompt, llm_string), None)
 
+    @override
     def update(self, prompt: str, llm_string: str, return_val: RETURN_VAL_TYPE) -> None:
         """Update cache based on `prompt` and `llm_string`."""
         self._cache[prompt, llm_string] = return_val
@@ -37,6 +39,10 @@ class InMemoryCache(BaseCache):
     def clear(self, **kwargs: Any) -> None:
         """Clear cache."""
         self._cache = {}
+
+    def __len__(self) -> int:
+        """Return the number of cached entries."""
+        return len(self._cache)
 
 
 def test_local_cache_sync() -> None:
@@ -270,6 +276,7 @@ def test_global_cache_stream() -> None:
 
 class CustomChat(GenericFakeChatModel):
     @classmethod
+    @override
     def is_lc_serializable(cls) -> bool:
         return True
 
